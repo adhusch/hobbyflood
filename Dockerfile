@@ -20,14 +20,16 @@ RUN cc -O2 -shared -fPIC -o /tmp/_routing_core.so /tmp/routing_core.c -lm
 FROM python:3.12-slim
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1
 COPY --from=bau /opt/venv /opt/venv
+# Nutzer und /app vorher anlegen und mit --chown kopieren (ein chown -R danach legte alle Dateien ein zweites Mal ins Image)
+RUN useradd --create-home app && install -d -o app -g app /app
 WORKDIR /app
-COPY . .
-COPY --from=bau /tmp/_routing_core.so /app/_routing_core.so
+COPY --chown=app:app . .
+COPY --chown=app:app --from=bau /tmp/_routing_core.so /app/_routing_core.so
+USER app
 RUN touch /app/_routing_core.so \
     && python -c "import routing; assert routing._load_lib(), 'C-Rechenkern fehlt'" \
     && python -m compileall -q /app \
-    && useradd --create-home app && mkdir -p gui/archiv data/live && chown -R app:app /app
-USER app
+    && mkdir -p gui/archiv data/live
 
 ENV INTERVAL_MIN=30 PORT=8080
 EXPOSE 8080
