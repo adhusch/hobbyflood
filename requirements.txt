@@ -1,6 +1,4 @@
+# Live-Betrieb (Container): nur diese Pakete. Anpassung, Auswertung und Radar zusätzlich requirements-train.txt.
 numpy
 pandas
-scipy
-scikit-learn
-requests
 h5py

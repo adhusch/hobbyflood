@@ -200,11 +200,17 @@ def test_nonlinear() -> None:
 
 
 if __name__ == "__main__":
+    try:
+        import scipy  # noqa: F401
+        fit = True
+    except ImportError:                                        # Live-Image ohne scipy: nur die Rechnung prüfen, nicht die Anpassung
+        fit = False
     test_weights_and_gaps()
     test_mass()
-    test_recover()
-    test_terms()
+    if fit:
+        test_recover()
+        test_terms()
     test_wetness()
     test_saturation()
     test_nonlinear()
-    print("alle Prüfungen bestanden (synthetische Daten)")
+    print("alle Prüfungen bestanden (synthetische Daten)" + ("" if fit else "; ohne scipy: Anpassung nicht geprüft (test_recover, test_terms)"))

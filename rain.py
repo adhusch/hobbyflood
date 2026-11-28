@@ -63,6 +63,17 @@ def idw_weights(stations: dict[str, tuple[float, float]], target: tuple[float, f
 
 def areal_series(series: dict[str, pd.Series], weights: dict[str, float]) -> pd.Series:
     """Gewichtetes Mittel der Stationsreihen (gleicher Zeitraster), Gewichte je Zeitpunkt auf die vorhandenen Stationen renormiert."""
+    keys = list(weights)
+    idx = series[keys[0]].index if keys else None
+    if keys and all(series[k].index.equals(idx) for k in keys[1:]):  # schneller Weg: gleiches Raster (Live-Betrieb), Ergebnis wie unten
+        v = np.column_stack([series[k].to_numpy(dtype=float) for k in keys])
+        w = np.array([weights[k] for k in keys], dtype=float)
+        ok = np.isfinite(v)
+        den = ok @ w
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out = np.where(ok, v, 0.0) @ w / den
+        out[den <= 0] = np.nan
+        return pd.Series(out, index=idx)
     df = pd.concat({k: series[k] for k in weights}, axis=1)
     w = pd.Series(weights)[df.columns]
     ok = df.notna()

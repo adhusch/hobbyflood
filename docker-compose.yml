@@ -5,6 +5,16 @@ services:
     image: ghcr.io/adhusch/hobbyflood:latest
     container_name: hobbyflood
     restart: unless-stopped
+    # Obergrenzen, damit der Container auf einem kleinen Rechner (Raspberry Pi, 2 GB) die anderen Dienste nicht mitreißt: wird es knapp, beendet
+    # der Kernel nur einen Lauf im Container (die Schleife macht beim nächsten weiter). Ein Lauf braucht rund 150-250 MB, der Webserver rund 30 MB.
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
     ports:
       - "8080:8080"
     environment:

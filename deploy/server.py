@@ -40,15 +40,40 @@ def _collect(root: Path, hours: float, was: str) -> list[tuple[Path, str]]:
     return files
 
 
+_INFO_CACHE: dict = {}
+INFO_TTL_S = 600                                                # /download/info höchstens alle 10 min neu zählen (die Seite fragt bei jedem Aufruf)
+
+
 def _info(root: Path) -> dict:
-    out = {}
+    """Zahl der Läufe und Größe je Zeitraum. Ein Durchgang über die Dateien für alle Zeiträume, Ergebnis 10 min gespeichert (bei vielen Monaten
+    Archiv sonst viele tausend Dateizugriffe je Seitenaufruf)."""
+    c = _INFO_CACHE.get(str(root))
+    if c and time.time() - c[0] < INFO_TTL_S:
+        return c[1]
+    live, gui = root / "data" / "live", root / "gui"
+    raw = []                                                    # (Änderungszeit des Ordners, Größe in Bytes)
+    for d in live.glob("raw_*"):
+        if d.is_dir():
+            try:
+                raw.append((d.stat().st_mtime, sum(f.stat().st_size for f in d.rglob("*") if f.is_file())))
+            except OSError:
+                pass
+    js = sum(f.stat().st_size for f in live.glob("*.json") if f.is_file())
+    pages = []
+    for f in (gui / "archiv").glob("live_*.html"):
+        try:
+            st = f.stat()
+            pages.append((st.st_mtime, st.st_size))
+        except OSError:
+            pass
+    extra = sum((gui / n).stat().st_size for n in ("live.html", "auswertung.html") if (gui / n).is_file())
+    now, out = time.time(), {}
     for h in (24, 72, 168, 0):
-        roh = _collect(root, h, "roh")
-        seiten = _collect(root, h, "seiten")
-        out[str(h)] = dict(laeufe=len({a.split("/")[1] for _, a in roh if a.count("/") >= 2}),
-                           seiten=sum(1 for _, a in seiten if a.startswith("seiten/archiv/")),
-                           mb_roh=round(sum(f.stat().st_size for f, _ in roh) / 1e6, 1),
-                           mb_seiten=round(sum(f.stat().st_size for f, _ in seiten) / 1e6, 1))
+        cut = now - h * 3600 if h > 0 else 0.0
+        r = [b for t, b in raw if t >= cut]
+        p_ = [b for t, b in pages if t >= cut]
+        out[str(h)] = dict(laeufe=len(r), seiten=len(p_), mb_roh=round((sum(r) + js) / 1e6, 1), mb_seiten=round((sum(p_) + extra) / 1e6, 1))
+    _INFO_CACHE[str(root)] = (time.time(), out)
     return out
 
 

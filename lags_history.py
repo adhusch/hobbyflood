@@ -21,7 +21,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.signal import find_peaks
 
 import lags_event as le
 
@@ -81,6 +80,7 @@ def dcorr_lag(Q: pd.DataFrame, up: str, dn: str, ip: int, pre_h: float = 36, k: 
 def events_of(s: pd.Series) -> list[int]:
     sm = s.rolling(4, center=True, min_periods=1).mean()
     thr = float(s.quantile(0.98))
+    from scipy.signal import find_peaks                      # erst hier (Live-Betrieb importiert dieses Modul über floods)
     pk, _ = find_peaks(sm.to_numpy(), height=thr, distance=int(3 * 24 / STEP_H), prominence=0.4 * thr)
     return [int(i) for i in pk]
 

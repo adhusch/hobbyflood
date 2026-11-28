@@ -362,16 +362,26 @@ def _hist_cached(f: Path) -> pd.Series:
 
 
 def station_obs(raw: Path) -> tuple[dict[str, pd.Series], dict[str, str]]:
-    """Stundenwerte je Station in MEZ (Stempel = Ende der Stunde): historisch (data/dwd_rr), recent und now aus dem Rohdatenordner.
+    """Stundenwerte je Station in MEZ (Stempel = Ende der Stunde): recent und now aus dem Rohdatenordner, historisch (data/dwd_rr) nur, wenn
+    recent den Zeitraum des Laufs nicht abdeckt. Nur ab HISTORY_D + 3 Tagen vor dem Abruf (mehr braucht das Raster nicht; spart Speicher).
     Rückgabe auch die letzte Meldung je Station."""
     import glob
+    try:
+        since = pd.Timestamp(datetime.strptime(raw.name, "raw_%Y%m%dT%H%MZ")) + MEZ - pd.Timedelta(days=HISTORY_D + 3)
+    except ValueError:                                            # anderer Ordnername: alles behalten
+        since = pd.Timestamp.min
+    cut = lambda s: s[s.index >= since]                           # noqa: E731
     out = {}
-    for f in sorted(glob.glob(str(HERE / "data" / "dwd_rr" / "stundenwerte_RR_*_hist.zip"))):
-        out[Path(f).name.split("_")[2]] = _hist_cached(Path(f))
     for f in sorted((raw / "dwd").glob("stundenwerte_RR_*_akt.zip")):
         k = f.name.split("_")[2]
-        s = RN.read_dwd_hourly(f, shift_h=1.0)
+        s = cut(RN.read_dwd_hourly(f, shift_h=1.0))
         out[k] = s if k not in out else s.combine_first(out[k])
+    for f in sorted(glob.glob(str(HERE / "data" / "dwd_rr" / "stundenwerte_RR_*_hist.zip"))):
+        k = Path(f).name.split("_")[2]
+        if k in out and len(out[k]) and out[k].index.min() <= since:
+            continue                                              # recent reicht
+        h = cut(_hist_cached(Path(f)))
+        out[k] = h if k not in out else out[k].combine_first(h)
     for f in sorted((raw / "dwd").glob("10minutenwerte_nieder_*_now.zip")):
         k = f.name.split("_")[2]
         s = read_dwd_10min_now(f)
@@ -745,7 +755,7 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
     K = UN.kennwerte()
     rc = json.loads((HERE / "data" / "rating_curves.json").read_text(encoding="utf-8"))["pegel"]
     rc_all = rc
-    U = json.loads((HERE / "data" / "uncert_tables.json").read_text(encoding="utf-8"))
+    U = load_uncert()
     models = C.from_json(json.loads((HERE / "data" / "chain_models.json").read_text(encoding="utf-8"))["sets"]["alle"])
     hold = None
     if hold_file is not None:                                  # Warnstatus der letzten Ausgaben (nur im laufenden Betrieb, nicht beim Nachrechnen alter Rohdaten)
@@ -1121,6 +1131,14 @@ def _warn_check() -> dict | None:
             fa[f"{var}|{lev:g}"] = dict(n=len(f), knapp=int((f.max_vs_schwelle >= 0.8).sum()))
         out[g] = dict(events=list(rows.values()), fa=fa)
     return out
+
+
+def load_uncert() -> dict:
+    """Fehlertabellen für den Live-Betrieb: der Auszug data/uncert_live.json (uncert.py live_tables), sonst die vollständige Datei."""
+    p = HERE / "data" / "uncert_live.json"
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8"))
+    return UN.live_tables(json.loads((HERE / "data" / "uncert_tables.json").read_text(encoding="utf-8")))
 
 
 def latest_raw() -> Path:

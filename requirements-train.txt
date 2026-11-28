@@ -1,4 +1,7 @@
-# zusätzlich zu requirements.txt, nur für Anpassung und Radar-Aufbereitung (nicht für den Live-Betrieb)
+# zusätzlich zu requirements.txt, nur für Anpassung, Auswertung und Radar-Aufbereitung (nicht für den Live-Betrieb)
+scipy
+scikit-learn
+requests
 jax
 optax
 numba
