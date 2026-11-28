@@ -22,10 +22,11 @@ cp seiten/*.html gui/ 2>/dev/null || true
 (python deploy/server.py "$PORT" || python -m http.server "$PORT" --directory gui) &
 while true; do
   ts="$(date -u +%Y%m%dT%H%MZ)"
-  if python live.py --out gui/live.tmp.html; then
+  # niedrige Priorität: auf dem Raspberry Pi laufen andere Dienste mit, die Rechnung darf ruhig etwas länger brauchen
+  if nice -n 10 python live.py --out gui/live.tmp.html; then
     mv gui/live.tmp.html gui/live.html
     cp gui/live.html "gui/archiv/live_${ts}.html"
-    python live_eval.py --archiv gui/archiv --out gui/auswertung.html || echo "[$ts] Auswertung fehlgeschlagen" >&2   # archivierte Ausgaben gegen die Messung
+    nice -n 10 python live_eval.py --archiv gui/archiv --out gui/auswertung.html || echo "[$ts] Auswertung fehlgeschlagen" >&2   # archivierte Ausgaben gegen die Messung
     echo "[$ts] Lauf fertig"
   else
     echo "[$ts] Lauf fehlgeschlagen, alte Seite bleibt stehen" >&2

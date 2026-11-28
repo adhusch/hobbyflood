@@ -5,3 +5,5 @@ data/live
 gui/*.html
 gui/archiv
 figures
+data/uncert_tables.json
+*.pkl

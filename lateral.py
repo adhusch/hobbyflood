@@ -208,13 +208,26 @@ ML_EXCESS_F = (4.0, 10.0, 20.0)      # Schwellen mm/h der Starkregenanteile (wie
 ML_NF = 11
 
 
+def _ar1(x: np.ndarray, c: float, g: float) -> np.ndarray:
+    """y[t] = c * y[t-1] + g * x[t] längs der letzten Achse, Start 0 (wie scipy.signal.lfilter([g], [1, -c], x)); ohne scipy für den Live-Betrieb."""
+    try:
+        from scipy.signal import lfilter
+        return lfilter([g], [1.0, -c], x, axis=-1)
+    except ImportError:
+        y = np.empty_like(x)
+        acc = np.zeros(x.shape[:-1])
+        for t in range(x.shape[-1]):
+            acc = c * acc + g * x[..., t]
+            y[..., t] = acc
+        return y
+
+
 def ml_features(r: Rain, phi_a: np.ndarray, quick: np.ndarray, dt_h: float = DT_H) -> np.ndarray:
     """Eingänge des Netzes [E, T_ext, 11] (Skalierung fest, ml_fit.py rechnet dieselben in JAX)."""
     if r.api_s is None or r.bf is None:
         raise ValueError("Erweiterung 'ml' braucht api_s und bf im Regenfenster")
-    from scipy.signal import lfilter
     c = float(np.exp(-dt_h / ML_TAU3_H))
-    a3 = lfilter([dt_h], [1.0, -c], r.rain, axis=1)
+    a3 = _ar1(np.asarray(r.rain, float), c, dt_h)
     bf = np.minimum(np.maximum(np.asarray(r.bf, float), 0.0), 10.0)[:, None] * np.ones_like(r.rain)
     q0 = quick / np.maximum(1.0 - phi_a, 1e-6)
     if r.ex is None:        # Betrieb ohne Radar (Standard): dieselben Größen aus dem Gebietsmittel der Stationen

@@ -1,10 +1,12 @@
 """Auswertung des Live-Betriebs: stellt alle archivierten Ausgaben (gui/archiv/live_*.html) gegen die inzwischen gemessenen Wasserstände.
 
-  python live_eval.py [--archiv gui/archiv] [--out gui/auswertung.html] [--tage 14]
+  python live_eval.py [--archiv gui/archiv] [--out gui/auswertung.html] [--tage 14] [--cache data/live/auswertung_cache]
 
 Je Pegel: Fehler nach Vorlauf für die Kette (Median), den ICON-D2-Hauptlauf, ICON-RUC, die Vorhersage der HVZ und "bleibt wie jetzt"; Anteil der
 Messungen im 80-%-Band; je Ausgabe der vorhergesagte Höchststand gegen den gemessenen und der Warnstatus. Gerechnet in cm (heutige Beziehung).
 Die Messwerte stammen aus den Ausgaben selbst (jede enthält die letzten 72 h); ausgewertet wird nur, wofür schon eine Messung vorliegt.
+Speicher: Seiten werden einzeln gelesen und auf einen kleinen Auszug gekürzt (im Cache-Ordner abgelegt, je Lauf kommt nur die neue Seite dazu);
+Seiten älter als --tage (nach dem Dateinamen) werden gar nicht erst geöffnet. Früher lagen alle Seiten gleichzeitig im Speicher (nach 10 Tagen > 2 GB).
 """
 from __future__ import annotations
 
@@ -21,6 +23,9 @@ LEADS_H = (3, 6, 12, 24, 36, 48)
 ORDER = ["P2", "EC", "WI", "PZ", "SI", "GI", "SE", "AL"]
 
 
+CACHE_V = 1                                                    # Version des Auszugs je Seite (bei Änderung von digest erhöhen)
+
+
 def read_page(p: Path) -> dict | None:
     try:
         h = p.read_text(encoding="utf-8")
@@ -30,22 +35,89 @@ def read_page(p: Path) -> dict | None:
         return None
 
 
-def collect(archiv: Path, tage: int) -> dict:
+def digest(D: dict) -> dict:
+    """Auszug einer Seite: nur, was die Auswertung braucht (rund 1/30 der Seite). So muss nie mehr als eine ganze Seite im Speicher liegen."""
+    out = dict(t0=D["meta"]["t0"], grid0=D["meta"]["grid0"], res={})
+    for k in ORDER:
+        r = D["res"].get(k)
+        if not r:
+            continue
+        hv = r.get("hvz") or {}
+        out["res"][k] = dict(dn=r["dn"], obs_w=r["obs_w"], w0=r["w0"], med=r["band_w"][MED], lo=r["band_w"][LO], hi=r["band_w"][HI],
+                             d2=r["runs_w"].get("ICON-D2"), env=[max(v[l] for v in r["runs_w"].values()) for l in range(len(r["band_w"][MED]))],
+                             ruc=(r.get("ruc") or {}).get("w"), hvz=hv.get("p50") or [], hvz_t=hv.get("time"),
+                             p48=r["warn"].get("p48"), status=r["warn"].get("status"), max48=r["max48"]["w"],
+                             nb=[v["w_max"] for v in (r.get("nachbar") or {}).get("laeufe", [])], rs=r.get("regenschwellen"),
+                             thresholds=r["thresholds"], warn=r["warn"])
+    return out
+
+
+def _file_time(f: Path) -> pd.Timestamp | None:
+    try:
+        return pd.Timestamp(f.stem.split("_", 1)[1].replace("Z", ""))   # live_20261119T1440Z -> UTC
+    except (IndexError, ValueError):
+        return None
+
+
+def load_digests(archiv: Path, tage: int, cache: Path | None) -> list[dict]:
+    """Auszüge der Seiten der letzten `tage` Tage (nach dem Zeitstempel im Dateinamen, mit 1 Tag Rand), eine Seite nach der anderen. Mit `cache`:
+    der Auszug jeder Seite wird dort abgelegt und beim nächsten Lauf wiederverwendet (die Seiten ändern sich nicht)."""
     files = sorted(archiv.glob("live_*.html"))
-    pages = []
+    times = {f: _file_time(f) for f in files}
+    known = [t for t in times.values() if t is not None]
+    if known:
+        lim = max(known) - pd.Timedelta(days=tage + 1)
+        files = [f for f in files if times[f] is None or times[f] >= lim]
+    if cache is not None:
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            cache = None
+    out, keep = [], set()
     for f in files:
-        D = read_page(f)
-        if D and "res" in D and "meta" in D:
-            pages.append(D)
+        c = None if cache is None else cache / f"{f.stem}.json"
+        dg = None
+        if c is not None and c.exists():
+            try:
+                j = json.loads(c.read_text(encoding="utf-8"))
+                if j.get("v") == CACHE_V and j.get("mtime") == int(f.stat().st_mtime):
+                    dg = j["d"]
+            except (ValueError, OSError, KeyError):
+                dg = None
+        if dg is None:
+            D = read_page(f)
+            if not (D and "res" in D and "meta" in D):
+                continue
+            dg = digest(D)
+            del D
+            if c is not None:
+                try:
+                    c.write_text(json.dumps(dict(v=CACHE_V, mtime=int(f.stat().st_mtime), d=dg), separators=(",", ":")), encoding="utf-8")
+                except OSError:
+                    pass
+        out.append(dg)
+        keep.add(f"{f.stem}.json")
+    if cache is not None:                                          # Auszüge zu Seiten außerhalb des Zeitraums wegräumen
+        for c in cache.glob("live_*.json"):
+            if c.name not in keep:
+                try:
+                    c.unlink()
+                except OSError:
+                    pass
+    return out
+
+
+def collect(archiv: Path, tage: int, cache: Path | None = None) -> dict:
+    pages = load_digests(archiv, tage, cache)
     if not pages:
         return {}
-    pages.sort(key=lambda D: D["meta"]["t0"])
-    last = pd.Timestamp(pages[-1]["meta"]["t0"])
-    pages = [D for D in pages if pd.Timestamp(D["meta"]["t0"]) >= last - pd.Timedelta(days=tage)]
+    pages.sort(key=lambda D: D["t0"])
+    last = pd.Timestamp(pages[-1]["t0"])
+    pages = [D for D in pages if pd.Timestamp(D["t0"]) >= last - pd.Timedelta(days=tage)]
     seen, uniq = set(), []
     for D in pages:                                            # je Ausgabezeit nur die erste Seite (stündliche Läufe können dieselbe Zeit treffen)
-        if D["meta"]["t0"] not in seen:
-            seen.add(D["meta"]["t0"])
+        if D["t0"] not in seen:
+            seen.add(D["t0"])
             uniq.append(D)
     out = {}
     for k in ORDER:
@@ -55,16 +127,12 @@ def collect(archiv: Path, tage: int) -> dict:
             r = D["res"].get(k)
             if not r:
                 continue
-            t0, g0 = pd.Timestamp(D["meta"]["t0"]), pd.Timestamp(D["meta"]["grid0"])
+            t0, g0 = pd.Timestamp(D["t0"]), pd.Timestamp(D["grid0"])
             for i, w in enumerate(r["obs_w"]):
                 if w is not None:
                     obs[g0 + pd.Timedelta(minutes=15 * i)] = float(w)
-            hv = r.get("hvz") or {}
-            issues.append(dict(t=t0, w0=r["w0"], med=r["band_w"][MED], lo=r["band_w"][LO], hi=r["band_w"][HI], d2=r["runs_w"].get("ICON-D2"),
-                               env=[max(v[l] for v in r["runs_w"].values()) for l in range(len(r["band_w"][MED]))],
-                               ruc=(r.get("ruc") or {}).get("w"), hvz=hv.get("p50") or [], hvz_t=hv.get("time"),
-                               p48=r["warn"].get("p48"), status=r["warn"].get("status"), max48=r["max48"]["w"],
-                               nb=[v["w_max"] for v in (r.get("nachbar") or {}).get("laeufe", [])], rs=r.get("regenschwellen")))
+            issues.append(dict(t=t0, w0=r["w0"], med=r["med"], lo=r["lo"], hi=r["hi"], d2=r["d2"], env=r["env"], ruc=r["ruc"], hvz=r["hvz"],
+                               hvz_t=r["hvz_t"], p48=r["p48"], status=r["status"], max48=r["max48"], nb=r["nb"], rs=r["rs"]))
         if not issues:
             continue
         last_r = uniq[-1]["res"][k]
@@ -97,8 +165,8 @@ def stats(g: dict) -> dict:
     return dict(fehler=tab, band={h: dict(n=c[0], drin=c[1]) for h, c in cov.items()})
 
 
-def build(archiv: Path, out: Path, tage: int) -> None:
-    G = collect(archiv, tage)
+def build(archiv: Path, out: Path, tage: int, cache: Path | None = None) -> None:
+    G = collect(archiv, tage, cache)
     if not G:
         print("Auswertung: keine archivierten Ausgaben")
         return
@@ -131,5 +199,6 @@ if __name__ == "__main__":
     ap.add_argument("--archiv", default=str(HERE / "gui" / "archiv"))
     ap.add_argument("--out", default=str(HERE / "gui" / "auswertung.html"))
     ap.add_argument("--tage", type=int, default=14)
+    ap.add_argument("--cache", default=str(HERE / "data" / "live" / "auswertung_cache"), help="Ablage der Auszüge je Seite ('' = keine)")
     a = ap.parse_args()
-    build(Path(a.archiv), Path(a.out), a.tage)
+    build(Path(a.archiv), Path(a.out), a.tage, Path(a.cache) if a.cache else None)

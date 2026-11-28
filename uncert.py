@@ -4,6 +4,7 @@
                                          kette_regen und kette 2004-2022 mit den Modellen ohne den jeweiligen Block, kette 1989-2003 mit den
                                          Modellen aus 2004-2022 (unabhängige Prüfung). Ablage im Zwischenordner (groß, jederzeit neu rechenbar).
   python uncert.py tables               Fehlertabellen, Prüfung (verschachtelt: Tabellen ohne den geprüften Block) und data/uncert_tables.json.
+  python uncert.py live_tables          nur data/uncert_live.json aus data/uncert_tables.json (Auszug für den Live-Betrieb, schreibt auch tables)
 
 Fehler r = ln((Messung + d) / (Vorhersage + d)) mit d = 10 % von MQ je Pegel und Vorlauf. Die Quantile von r hängen vom Zustand zur
 Ausgabezeit ab (Klassen siehe state_class). Band: Vorhersage * exp(Quantil). Überschreitung eines Schwellenwerts innerhalb eines Zeitraums: die
@@ -653,6 +654,22 @@ def tables() -> None:
     pd.DataFrame(rows_wph).to_csv(HERE / "data" / "uncert_warn_phases.csv", index=False)
     U["floods"] = flood_classes()
     (HERE / "data" / "uncert_tables.json").write_text(json.dumps(U, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    write_live_tables(U)
+
+
+def live_tables(U: dict) -> dict:
+    """Auszug für live.py: nur die Tabellen aus allen Blöcken ("alle"), ohne die Prüftabellen je Block, ohne kette und floods (nur für die Seiten
+    der Auswertung). Spart im Live-Betrieb rund 140 MB Speicher beim Laden."""
+    out = {k: v for k, v in U.items() if k not in ("regen", "vorhersage", "kette", "floods")}
+    for k in ("regen", "vorhersage"):
+        out[k] = {"alle": U[k]["alle"]}
+    return out
+
+
+def write_live_tables(U: dict | None = None) -> None:
+    if U is None:
+        U = json.loads((HERE / "data" / "uncert_tables.json").read_text(encoding="utf-8"))
+    (HERE / "data" / "uncert_live.json").write_text(json.dumps(live_tables(U), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
 def flood_classes() -> dict:
@@ -678,7 +695,7 @@ def flood_classes() -> dict:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["archive", "tables"])
+    ap.add_argument("cmd", choices=["archive", "tables", "live_tables"])
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--variants", default=None, help="Komma-Liste, z. B. kette_vorhersage (Standard: alle)")
     a = ap.parse_args()
@@ -686,5 +703,7 @@ if __name__ == "__main__":
         VARIANTS_ARCH[:] = a.variants.split(",")
     if a.cmd == "archive":
         archive(a.jobs)
+    elif a.cmd == "live_tables":
+        write_live_tables()
     else:
         tables()

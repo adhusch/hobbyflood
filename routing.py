@@ -18,8 +18,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import least_squares
-from scipy.signal import find_peaks
 
 from lateral import BOUNDS as LAT_BOUNDS, Lateral, Rain, response as lateral_response
 
@@ -39,7 +37,11 @@ def _load_lib():
     src, so = HERE / "routing_core.c", HERE / "_routing_core.so"
     try:
         if not so.exists() or so.stat().st_mtime < src.stat().st_mtime:
-            subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-o", str(so), str(src), "-lm"], check=True, capture_output=True)
+            try:
+                subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-o", str(so), str(src), "-lm"], check=True, capture_output=True)
+            except (OSError, subprocess.CalledProcessError):
+                if not so.exists():                           # ohne Übersetzer (schlankes Image): vorhandene Bibliothek nehmen
+                    raise
         lib = ctypes.CDLL(str(so))
         P = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
         lib.cascade.argtypes = [P, P, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_int, P, P]
@@ -156,6 +158,7 @@ def find_events(Q: pd.DataFrame, dn: str, q_thr: float = 0.95, pre_h: float = 60
     s = Q[dn]
     thr = float(s.quantile(q_thr))
     sm = s.rolling(4, center=True, min_periods=1).mean().to_numpy()
+    from scipy.signal import find_peaks                      # erst hier: der Live-Betrieb braucht scipy.signal sonst nicht
     pk, _ = find_peaks(sm, height=thr, distance=int(dist_h / DT_H), prominence=0.3 * thr)
     a, b = int(pre_h / DT_H), int(post_h / DT_H)
     return np.array([p for p in pk if p - a >= 0 and p + b < len(s)], dtype=int)
@@ -344,6 +347,7 @@ def _run(m0: Model, d: Data, lam: float, max_nfev: int, prior: tuple | None = No
         n_res = int(d.mask.sum())
         wq = np.sqrt(prior[1] * n_res / 100.0)
         f = lambda th: np.concatenate([objective(m0, d, th, lam), wq * (th - ref) / scale])
+    from scipy.optimize import least_squares                 # nur für die Anpassung
     res = least_squares(f, th0, bounds=(lo, hi), method="trf", x_scale="jac", max_nfev=max_nfev)
     return _unpack(m0, res.x), float(res.cost)
 

@@ -18,7 +18,7 @@ ICON-D2 und Unsicherheitsband; Warnung ab HW 10. Die Abschnitte unten sind das A
   Der Container holt stündlich (`INTERVAL_MIN`) Pegel (hochwasser.rlp.de), Stationsregen (DWD) und ICON-D2 (Open-Meteo), rechnet die Kette
   (`python live.py`) und liefert `live.html` auf Port 8080; jede Ausgabe wird unter `archiv/` aufgehoben (`deploy/run_live.sh`).
   Einmalig von Hand: `python live.py` (braucht Internet und `requirements.txt`).
-- **Anpassung und Radar:** zusätzlich `requirements-train.txt`.
+- **Anpassung, Auswertung und Radar:** zusätzlich `requirements-train.txt` (scipy, scikit-learn und mehr; im Live-Image nicht enthalten).
 - **Immer eine Seite:** Bis zum ersten Lauf steht eine Platzhalterseite da; scheitert ein Lauf, bleibt die letzte Seite stehen und zeigt
   ab drei Stunden Alter den Hinweis „Stand veraltet“. Im Container lädt die Seite alle 15 Minuten neu.
 - **Szenario** (auf der Live-Seite unter der Ganglinie): Regenmenge als Gebietsmittel, Beginn und Dauer vorgeben, statt oder zusätzlich zur
@@ -95,7 +95,7 @@ Für Kommunalpegel gibt es nur W. Der Stausee liefert nur W (Seestand, ca. 255,5
 | `gui/index.html` | GUI in reinem HTML/CSS/JS, ohne Bibliotheken. Schalter oben wechselt zwischen 15-min-Fenster und Tagesmittel |
 
 ## Historie aufbauen
-1. `pip install -r requirements.txt`
+1. `pip install -r requirements.txt -r requirements-train.txt` (fetch_rlp braucht requests)
 2. `python fetch_rlp.py loop` (oder `snapshot` per Cron/Aufgabenplanung mindestens alle 4 Tage) füllt `data/snapshots.csv`
    lückenlos weiter. Pro Pegel gibt die API immer nur die letzten 5 Tage.
 3. Längere Reihen bietet das Wasserportal:
@@ -721,6 +721,20 @@ Rein zusätzlich: Fehlt das Ensemble, reicht es weniger als 96 h oder scheitert 
 ## Rechenzeit (18.11.2026)
 
 Ein Lauf brauchte auf dem Entwicklungsrechner 94 s, davon 59 s in der Python-Schleife des nichtlinearen Speichers (`lateral._nl_stores`), 26 s in den Regenschwellen (die dieselbe Schleife oft aufrufen), 9 s in der Mischung für das Band und 8 s im Vorregenindex. Jetzt: Speicher (nichtlinear und linear) und Vorregenindex rechnen im C-Kern `routing_core.c` (wie schon das Routing), die Mischung im Ausblick rechnet nur die zwei gebrauchten Stufen, und die historischen DWD-Stundenwerte werden einmal gelesen und als Pickle neben der Zip-Datei abgelegt. Ein Lauf braucht damit 8 s (erster Lauf nach dem Start 12 s). Ergebnis unverändert: alle 208 408 Zahlen der Seite gleich wie vorher, C-Kern gegen Python-Schleife auf 1e-14 genau, JavaScript gegen Python wie bisher (672 Fälle). Ohne Compiler rechnen die Python-Fassungen weiter; das Image übersetzt den Kern beim Bau und bricht ab, wenn das nicht klappt.
+
+## Speicher, Rechenzeit und Image (28.11.2026)
+
+Nach rund zehn Tagen Betrieb lief der Raspberry Pi (2 GB) voll. Ursache war `live_eval.py`: Die Auswertung las bei jedem Lauf **alle** archivierten Seiten vollständig in den Speicher (je Seite 1,3 MB HTML, als Python-Objekte ein Vielfaches) und schnitt erst danach auf 14 Tage zu. Der Bedarf wuchs also mit jeder Stunde Betrieb: gemessen 1,1 GB nach 5 Tagen (129 Seiten), 4,3 GB bei vier Wochen. Ein Speicherleck im engeren Sinn gibt es nicht: Jeder Lauf ist ein eigener Prozess, und der Webserver hält nichts vor.
+
+Jetzt:
+- `live_eval.py` öffnet nur Seiten der letzten 14 Tage (nach dem Zeitstempel im Dateinamen), liest sie einzeln und kürzt jede sofort auf einen kleinen Auszug. Die Auszüge liegen in `data/live/auswertung_cache/` (rund 70 kB je Seite), je Lauf kommt nur die neue Seite dazu, ältere werden weggeräumt. Spitze 150–240 MB statt 1,1–4,3 GB und bleibt konstant; Laufzeit 1,7 s statt 5 s (vier Wochen Archiv: 8 s statt 18 s). `auswertung.html` ist Byte für Byte gleich.
+- `live.py` lädt nur den Auszug der Fehlertabellen, den es braucht (`data/uncert_live.json`, 2,8 MB statt 18 MB; `uncert.py tables` schreibt ihn mit, `uncert.py live_tables` nur ihn). Die historischen DWD-Stundenwerte werden nur noch gelesen, wenn die aktuellen Dateien (rund 500 Tage) den Zeitraum des Laufs nicht abdecken, und nur ab 43 Tagen vor dem Abruf. scipy und scikit-learn werden im Betrieb nicht mehr geladen (scikit-learn kam über einen Import von `build_lag_map` für eine Koordinatenumrechnung, jetzt `geo.py`). Der Gebietsniederschlag (`rain.areal_series`) rechnet bei gleichem Raster mit numpy statt pandas. Spitze 147 MB statt 446 MB, Rechnung 4 s statt 9 s auf dem Entwicklungsrechner; alle Zahlen der Seite gleich (fünf Werte in der 16. Stelle).
+- `deploy/server.py`: `/download/info` zählt in einem Durchgang und merkt sich das Ergebnis 10 min (vorher viermal alle Dateien je Seitenaufruf).
+- `deploy/run_live.sh` rechnet mit niedriger Priorität (`nice -n 10`), damit die anderen Dienste auf dem Pi flüssig bleiben.
+- `docker-compose.yml`: Obergrenze 768 MB und 1,5 Kerne, Protokoll höchstens 3 × 5 MB. Läuft ein Lauf doch über, beendet der Kernel nur diesen Lauf, nicht den Pi. Auf Raspberry Pi OS greift die Speichergrenze nur, wenn die Speicher-cgroup an ist (`cgroup_enable=memory cgroup_memory=1` in `/boot/firmware/cmdline.txt`; `docker info` warnt sonst „No memory limit support“).
+- Image: zwei Stufen. Übersetzer (gcc) und die Pakete nur für Anpassung und Auswertung (scipy, scikit-learn, requests: jetzt in `requirements-train.txt`) sind nicht mehr im Image, die Testordner der Pakete auch nicht, `uncert_tables.json` bleibt draußen (`.dockerignore`). Der C-Kern wird in der ersten Stufe übersetzt und mitgenommen; ohne Übersetzer nimmt `routing._load_lib` die fertige Bibliothek.
+
+Weiter wachsend, aber auf der Platte: Rohdaten rund 2,2 MB je Lauf (rund 50 MB am Tag) und Seiten 1,3 MB je Lauf (rund 30 MB am Tag), also zusammen rund 30 GB im Jahr. Nichts davon wird gelöscht, weil die Rohdaten Trainingsdaten sind (`live_training.py`).
 
 ## Takt und Kopfzeile (18.11.2026)
 
