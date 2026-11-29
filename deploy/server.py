@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sys
+import calendar
 import time
 import zipfile
 from functools import partial
@@ -34,10 +35,21 @@ def _collect(root: Path, hours: float, was: str) -> list[tuple[Path, str]]:
             if d.is_dir() and d.stat().st_mtime >= cutoff:
                 files += [(f, f"roh/{d.name}/{f.relative_to(d).as_posix()}") for f in sorted(d.rglob("*")) if f.is_file()]
         files += [(f, f"roh/{f.name}") for f in sorted(live.glob("*.json")) if f.is_file()]
+        files += [(f, f"roh/archiv/{f.name}") for f in sorted((live / "archiv").glob("roh_*.tar.xz")) if _day_end(f.name) >= cutoff]
     if was in ("alles", "seiten"):
         files += [(f, f"seiten/archiv/{f.name}") for f in sorted((gui / "archiv").glob("live_*.html")) if f.stat().st_mtime >= cutoff]
+        files += [(f, f"seiten/tage/{f.name}") for f in sorted((gui / "archiv" / "tage").glob("seiten_*.tar.xz")) if _day_end(f.name) >= cutoff]
         files += [(gui / n, f"seiten/{n}") for n in ("live.html", "auswertung.html") if (gui / n).is_file()]
     return files
+
+
+def _day_end(name: str) -> float:
+    """Tagesarchiv roh_20261115.tar.xz -> Ende dieses Tages (UTC) als Zeitstempel (archiv.py; Zeitraum nach dem Tag, nicht nach der Packzeit)."""
+    try:
+        d = time.strptime(name.split("_", 1)[1][:8], "%Y%m%d")
+        return calendar.timegm(d) + 86400.0
+    except (IndexError, ValueError):
+        return 0.0
 
 
 _INFO_CACHE: dict = {}
@@ -67,12 +79,17 @@ def _info(root: Path) -> dict:
         except OSError:
             pass
     extra = sum((gui / n).stat().st_size for n in ("live.html", "auswertung.html") if (gui / n).is_file())
+    arc_raw = [(_day_end(f.name), f.stat().st_size) for f in (live / "archiv").glob("roh_*.tar.xz")]
+    arc_pages = [(_day_end(f.name), f.stat().st_size) for f in (gui / "archiv" / "tage").glob("seiten_*.tar.xz")]
     now, out = time.time(), {}
     for h in (24, 72, 168, 0):
         cut = now - h * 3600 if h > 0 else 0.0
         r = [b for t, b in raw if t >= cut]
         p_ = [b for t, b in pages if t >= cut]
-        out[str(h)] = dict(laeufe=len(r), seiten=len(p_), mb_roh=round((sum(r) + js) / 1e6, 1), mb_seiten=round((sum(p_) + extra) / 1e6, 1))
+        ar = sum(b for t, b in arc_raw if t >= cut)               # Tagesarchive (archiv.py): als Läufe nicht gezählt, nur die Größe
+        ap = sum(b for t, b in arc_pages if t >= cut)
+        out[str(h)] = dict(laeufe=len(r), seiten=len(p_), mb_roh=round((sum(r) + js + ar) / 1e6, 1), mb_seiten=round((sum(p_) + extra + ap) / 1e6, 1),
+                           tage_gepackt=len([1 for t, _ in arc_raw if t >= cut]))
     _INFO_CACHE[str(root)] = (time.time(), out)
     return out
 
