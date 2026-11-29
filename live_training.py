@@ -35,6 +35,9 @@ NAMES = {"P2": "Prüm 2", "EC": "Echtershausen", "WI": "Wiersdorf", "PZ": "Prüm
 
 
 def _roots(args: list[str], tmp: Path) -> list[Path]:
+    """Ordner oder Zip-Downloads (mit roh/ und seiten/archiv/); Tagesarchive darin (roh/archiv/roh_*.tar.xz, seiten/tage/seiten_*.tar.xz,
+    archiv.py) werden mit ausgepackt. Einzelne Tagesarchive gehen auch direkt."""
+    import archiv
     out = []
     for i, a in enumerate(args):
         p = Path(a)
@@ -43,7 +46,18 @@ def _roots(args: list[str], tmp: Path) -> list[Path]:
             with zipfile.ZipFile(p) as z:
                 z.extractall(d)
             p = d
+        if p.name.endswith(".tar.xz"):
+            d = tmp / f"t{i}"
+            archiv.extract_into(p, d)
+            out.append(d)
+            continue
         out.append(p)
+        arcs = [*sorted((p / "roh" / "archiv").glob("roh_*.tar.xz")), *sorted((p / "seiten" / "tage").glob("seiten_*.tar.xz"))]
+        if arcs:
+            d = tmp / f"a{i}"
+            for f in arcs:
+                archiv.extract_into(f, d)
+            out.append(d)
     return out
 
 

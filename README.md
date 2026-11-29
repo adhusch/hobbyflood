@@ -734,7 +734,16 @@ Jetzt:
 - `docker-compose.yml`: Obergrenze 768 MB und 1,5 Kerne, Protokoll höchstens 3 × 5 MB. Läuft ein Lauf doch über, beendet der Kernel nur diesen Lauf, nicht den Pi. Auf Raspberry Pi OS greift die Speichergrenze nur, wenn die Speicher-cgroup an ist (`cgroup_enable=memory cgroup_memory=1` in `/boot/firmware/cmdline.txt`; `docker info` warnt sonst „No memory limit support“).
 - Image: zwei Stufen. Übersetzer (gcc) und die Pakete nur für Anpassung und Auswertung (scipy, scikit-learn, requests: jetzt in `requirements-train.txt`) sind nicht mehr im Image, die Testordner der Pakete auch nicht, `uncert_tables.json` bleibt draußen (`.dockerignore`). Der C-Kern wird in der ersten Stufe übersetzt und mitgenommen; ohne Übersetzer nimmt `routing._load_lib` die fertige Bibliothek.
 
-Weiter wachsend, aber auf der Platte: Rohdaten rund 2,2 MB je Lauf (rund 50 MB am Tag) und Seiten 1,3 MB je Lauf (rund 30 MB am Tag), also zusammen rund 30 GB im Jahr. Nichts davon wird gelöscht, weil die Rohdaten Trainingsdaten sind (`live_training.py`).
+Platte: Rohdaten rund 2,2 MB je Lauf (rund 50 MB am Tag) und Seiten 1,3 MB je Lauf (rund 30 MB am Tag), zusammen rund 30 GB im Jahr. Dafür gibt es seit 29.11.2026 Tagesarchive (unten).
+
+## Tagesarchive der Rohdaten und Seiten (29.11.2026)
+
+`archiv.py` läuft nach jedem Lauf (`deploy/run_live.sh`). Rohabrufe und archivierte Seiten, die älter als 14 Tage sind, werden je Tag (UTC) zu einem tar.xz gepackt: `data/live/archiv/roh_JJJJMMTT.tar.xz` und `gui/archiv/tage/seiten_JJJJMMTT.tar.xz`. Weil sich die stündlichen Abrufe fast gleichen, wird ein Tag Rohdaten von rund 30 MB zu rund 0,45 MB (gemessen am Download vom 19.11.), ein Tag Seiten von rund 30 MB zu rund 3 MB. Jedes Archiv wird nach dem Packen Datei für Datei gegen die Originale geprüft (Größe und SHA-256); erst dann werden die Originale gelöscht. Geprüft an diesem Download: alle 131 Rohabrufe und 129 Seiten kommen Byte für Byte wieder heraus. Je Aufruf höchstens 3 Tage (beim ersten Mal nach dem Update), Spitze rund 130 MB Speicher.
+
+Ungepackt bleiben die letzten 14 Tage: Die braucht `live_eval.py`, und der Download der Live-Seite (24 h bis 7 Tage) bleibt wie bisher. „Alles“ im Download enthält zusätzlich die Tagesarchive (`roh/archiv/`, `seiten/tage/`). `live_training.py` packt sie selbst aus, auch einzelne tar.xz-Dateien als Argument.
+
+Hochladen: Mit `ARCHIV_FTP=ftps://benutzer:passwort@server/pfad` (oder `ftp://`) lädt `archiv.py` jedes neue Tagesarchiv hoch, zuerst unter vorläufigem Namen, prüft die Größe auf dem Server und benennt dann um. Der Stand steht in `data/live/archiv/hochgeladen.json`. 30 Tage nach dem geprüften Hochladen wird die lokale Kopie gelöscht (`ARCHIV_LOKAL_TAGE`, 0 = lokal behalten). Ohne `ARCHIV_FTP` bleibt alles lokal (rund 1,3 GB im Jahr). `python archiv.py liste` zeigt die Archive und ob sie oben sind. Geprüft gegen einen lokalen FTP-Server (Passwort mit Sonderzeichen, zweiter Aufruf lädt nichts doppelt, Löschen nach 30 Tagen) und in `test_archiv.py` an synthetischen Dateien.
+
 
 ## Takt und Kopfzeile (18.11.2026)
 

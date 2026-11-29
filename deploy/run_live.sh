@@ -27,6 +27,8 @@ while true; do
     mv gui/live.tmp.html gui/live.html
     cp gui/live.html "gui/archiv/live_${ts}.html"
     nice -n 10 python live_eval.py --archiv gui/archiv --out gui/auswertung.html || echo "[$ts] Auswertung fehlgeschlagen" >&2   # archivierte Ausgaben gegen die Messung
+    # Rohabrufe und Seiten älter als 14 Tage je Tag packen und, wenn ARCHIV_FTP gesetzt ist, hochladen (archiv.py)
+    nice -n 15 python archiv.py run || echo "[$ts] Archivieren fehlgeschlagen" >&2
     echo "[$ts] Lauf fertig"
   else
     echo "[$ts] Lauf fehlgeschlagen, alte Seite bleibt stehen" >&2
