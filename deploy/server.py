@@ -2,19 +2,32 @@
 
     python deploy/server.py [PORT] [--root /app]
 
-    /download?stunden=24&was=alles     Zip mit allem aus den letzten 24 Stunden (stunden=0: alles)
-              was=roh                  nur Rohdaten (data/live/raw_*: Pegel, Stationsregen, ICON; dazu data/live/*.json)
-              was=seiten               nur Seiten (gui/archiv/live_*.html, dazu live.html und auswertung.html)
+    /download?stunden=24&was=alles     Zip mit allem aus den letzten 24 Stunden; stunden nur 24, 72, 168 oder 0 (= alles)
+              was=roh                  nur Rohdaten (data/live/raw_*: Pegel, Stationsregen, ICON; dazu data/live/*.json und Tagesarchive)
+              was=seiten               nur Seiten (gui/archiv/live_*.html, dazu live.html, auswertung.html und Tagesarchive)
     /download/info                     JSON: Zahl der Läufe und Größe je Zeitraum (für die Live-Seite)
 
-Das Zip wird beim Senden erzeugt (nichts auf Vorrat). Zeitraum nach Änderungszeit der Ordner bzw. Dateien. Nur feste Verzeichnisse,
-keine Pfade aus der Anfrage.
+Schutz gegen Überlastung (der Endpunkt ist ohne Anmeldung erreichbar, der Rechner klein):
+- nur die festen Werte oben, sonst 400;
+- jedes Zip wird höchstens einmal je Lauf gepackt (stunden=0 höchstens alle 6 h), in data/live/download_cache/ abgelegt und von dort mit
+  Content-Length ausgeliefert; weitere Anfragen kosten nur das Senden;
+- immer nur ein Packvorgang gleichzeitig, mit niedriger Priorität; ist einer im Gang, 503 mit Retry-After;
+- höchstens 3 gleichzeitige Downloads, je Adresse höchstens 10 in 10 min (sonst 429/503), Zeitlimit 60 s je Verbindungsschritt;
+- packt nicht, wenn auf der Platte zu wenig frei ist; der Zwischenspeicher hält nur den aktuellen Stand, höchstens DOWNLOAD_CACHE_MB (600);
+- DOWNLOAD_TOKEN (Umgebung): wenn gesetzt, nur mit ?token=… oder Kopfzeile X-Download-Token; DOWNLOAD_AUS=1 schaltet den Download ab.
+Zeitraum nach Änderungszeit der Ordner bzw. Dateien (Tagesarchive nach ihrem Tag). Nur feste Verzeichnisse, keine Pfade aus der Anfrage.
 """
 from __future__ import annotations
 
-import json
-import sys
 import calendar
+import collections
+import hmac
+import json
+import os
+import re
+import shutil
+import sys
+import threading
 import time
 import zipfile
 from functools import partial
@@ -23,7 +36,18 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
-MAX_H = 24 * 365
+HOURS = {"24": 24.0, "72": 72.0, "168": 168.0, "0": 0.0}      # die Zeiträume der Live-Seite; alles andere: 400
+WAS = ("alles", "roh", "seiten")
+FULL_TTL_S = 6 * 3600                                          # stunden=0 höchstens alle 6 h neu packen
+RATE_N, RATE_S = 10, 600                                       # je Adresse höchstens 10 Downloads in 10 min
+MAX_SENDING = 3                                                # gleichzeitige Downloads
+MIN_FREE = 500e6                                               # so viel muss nach dem Packen frei bleiben
+STORED = (".zip", ".xz", ".gz")                                # schon gepackt: nicht noch einmal komprimieren
+
+_build_lock = threading.Lock()
+_sending = threading.BoundedSemaphore(MAX_SENDING)
+_rate: dict[str, collections.deque] = {}
+_rate_lock = threading.Lock()
 
 
 def _collect(root: Path, hours: float, was: str) -> list[tuple[Path, str]]:
@@ -96,13 +120,17 @@ def _info(root: Path) -> dict:
 
 class Handler(SimpleHTTPRequestHandler):
     root = ROOT
+    timeout = 60                                               # langsame oder hängende Verbindungen nicht ewig offen halten
 
     def do_GET(self):                                          # noqa: N802
         u = urlparse(self.path)
         p = u.path.rstrip("/")
         try:
+            if p in ("/download", "/download/info") and os.environ.get("DOWNLOAD_AUS", "") == "1":
+                self._plain(404, "Download abgeschaltet")
+                return
             if p == "/download/info":
-                body = json.dumps(_info(self.root)).encode()
+                body = json.dumps({**_info(self.root), "token": bool(os.environ.get("DOWNLOAD_TOKEN"))}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -117,29 +145,169 @@ class Handler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
-    def _zip(self, q: dict) -> None:
-        try:
-            hours = min(max(float(q.get("stunden", ["24"])[0]), 0.0), MAX_H)
-        except ValueError:
-            hours = 24.0
-        was = q.get("was", ["alles"])[0]
-        if was not in ("alles", "roh", "seiten"):
-            was = "alles"
-        files = _collect(self.root, hours, was)
-        stamp = time.strftime("%Y%m%d_%H%M")
-        name = f"hobbyflood_{was}_{'alles' if hours == 0 else f'{hours:g}h'}_{stamp}.zip"
-        self.send_response(200)
-        self.send_header("Content-Type", "application/zip")
-        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+    def log_message(self, fmt, *args):                         # Zugangsschlüssel nicht ins Protokoll schreiben
+        super().log_message(fmt, *[re.sub(r"token=[^&\s]*", "token=***", a) if isinstance(a, str) else a for a in args])
+
+    def _plain(self, code: int, text: str, retry: int | None = None) -> None:
+        body = (text + "\n").encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if retry:
+            self.send_header("Retry-After", str(retry))
         self.end_headers()
-        # Zip direkt in die Verbindung (nicht durchsuchbarer Strom: zipfile schreibt dann Datenbeschreiber); Verbindung endet danach (HTTP/1.0)
-        with zipfile.ZipFile(self.wfile, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        self.wfile.write(body)
+
+    def _allowed(self) -> bool:
+        ip, now = self.client_address[0], time.time()
+        with _rate_lock:
+            d = _rate.setdefault(ip, collections.deque())
+            while d and now - d[0] > RATE_S:
+                d.popleft()
+            if len(d) >= RATE_N:
+                return False
+            d.append(now)
+            if len(_rate) > 10000:                             # Speicher begrenzen
+                for k in [k for k, v in _rate.items() if not v or now - v[-1] > RATE_S]:
+                    del _rate[k]
+        return True
+
+    def _zip(self, q: dict) -> None:
+        h, was = q.get("stunden", ["24"])[0], q.get("was", ["alles"])[0]
+        if len(q.get("stunden", [])) > 1 or len(q.get("was", [])) > 1 or h not in HOURS or was not in WAS:
+            self._plain(400, "stunden: 24, 72, 168 oder 0; was: alles, roh oder seiten")
+            return
+        token = os.environ.get("DOWNLOAD_TOKEN", "")
+        if token:
+            given = q.get("token", [""])[0] or self.headers.get("X-Download-Token", "")
+            if not hmac.compare_digest(given.encode(), token.encode()):
+                self._plain(403, "Download nur mit Zugangsschlüssel")
+                return
+        if not self._allowed():
+            self._plain(429, "zu viele Downloads von dieser Adresse, bitte später", retry=RATE_S)
+            return
+        if not _sending.acquire(blocking=False):
+            self._plain(503, "gerade laufen schon mehrere Downloads, bitte gleich noch einmal", retry=30)
+            return
+        try:
+            path, err = _cached_zip(self.root, h, was)
+            if path is None:
+                self._plain(503, err, retry=60)
+                return
+            stamp = time.strftime("%Y%m%d_%H%M", time.localtime(path.stat().st_mtime))
+            name = f"hobbyflood_{was}_{'alles' if h == '0' else h + 'h'}_{stamp}.zip"
+            with open(path, "rb") as f:                        # offen halten: wird die Datei inzwischen ersetzt, geht dieser Download weiter
+                size = os.fstat(f.fileno()).st_size
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile, 1 << 20)
+        finally:
+            _sending.release()
+
+
+def _state(root: Path) -> str:
+    """Stand der Daten: neuester Rohabruf und neueste Seite (ändert sich mit jedem Lauf)."""
+    live, gui = root / "data" / "live", root / "gui"
+    r = max((d.name for d in live.glob("raw_*")), default="")
+    p = max((f.stem for f in (gui / "archiv").glob("live_*.html")), default="")
+    return (r.replace("raw_", "") + "-" + p.replace("live_", "")).replace(":", "")
+
+
+def _cached_zip(root: Path, h: str, was: str) -> tuple[Path | None, str]:
+    """Fertiges Zip aus dem Zwischenspeicher, sonst (einmal, mit niedriger Priorität) packen. (Pfad, Fehlertext)"""
+    cache = root / "data" / "live" / "download_cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    st = _state(root)
+    want = cache / f"{was}_{h}_{st}.zip"
+
+    def usable() -> Path | None:
+        if want.exists():
+            return want
+        if h == "0":                                           # alles: auch ein älteres Zip, solange jünger als 6 h
+            old = sorted(cache.glob(f"{was}_0_*.zip"), key=lambda p: p.stat().st_mtime)
+            if old and time.time() - old[-1].stat().st_mtime < FULL_TTL_S:
+                return old[-1]
+        return None
+
+    p = usable()
+    if p:
+        return p, ""
+    if not _build_lock.acquire(blocking=False):
+        return None, "es wird gerade ein anderes Zip gepackt, bitte in einer Minute noch einmal"
+    try:
+        p = usable()                                           # inzwischen von einer anderen Anfrage gepackt?
+        if p:
+            return p, ""
+        files = _collect(root, HOURS[h], was)
+        need = sum(f.stat().st_size for f, _ in files if f.exists())
+        if shutil.disk_usage(cache).free < need + MIN_FREE:
+            return None, "zu wenig Platz auf dem Datenträger zum Packen"
+        res: dict = {}
+        t = threading.Thread(target=_build, args=(files, want, res), daemon=True)
+        t.start()
+        t.join()
+        if "err" in res:
+            return None, "Packen fehlgeschlagen"
+        _prune(cache, st, want)
+        for old in cache.glob("*.tmp"):
+            if time.time() - old.stat().st_mtime > 3600:
+                old.unlink(missing_ok=True)
+        return want, ""
+    finally:
+        _build_lock.release()
+
+
+def _prune(cache: Path, st: str, keep: Path) -> None:
+    """Zwischenspeicher klein halten: Zips eines älteren Stands weg (stunden=0 erst nach 6 h), dann die ältesten, bis höchstens
+    DOWNLOAD_CACHE_MB (Standard 600) belegt sind. Wird eine Datei gerade gesendet, läuft das Senden weiter (Linux)."""
+    now = time.time()
+    zips = []
+    for z in cache.glob("*.zip"):
+        try:
+            age = now - z.stat().st_mtime
+        except OSError:
+            continue
+        current = z.name.endswith(f"_{st}.zip") or ("_0_" in z.name and age < FULL_TTL_S)
+        if z != keep and not current:
+            z.unlink(missing_ok=True)
+        else:
+            zips.append(z)
+    limit = float(os.environ.get("DOWNLOAD_CACHE_MB", "600")) * 1e6
+    zips.sort(key=lambda z: z.stat().st_mtime)
+    total = sum(z.stat().st_size for z in zips)
+    for z in zips:
+        if total <= limit:
+            break
+        if z != keep:
+            total -= z.stat().st_size
+            z.unlink(missing_ok=True)
+
+
+def _build(files: list[tuple[Path, str]], out: Path, res: dict) -> None:
+    """Packt in eine Zwischendatei und benennt dann um. Eigener Thread mit niedriger Priorität (Linux: nice je Thread)."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
+    except (AttributeError, OSError):
+        pass
+    tmp = out.with_name(out.name + f".{threading.get_native_id()}.tmp")
+    try:
+        with zipfile.ZipFile(tmp, "w") as z:
             for f, arc in files:
                 try:
-                    z.write(f, arc)
+                    stored = f.name.endswith(STORED)
+                    z.write(f, arc, compress_type=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED, compresslevel=None if stored else 1)
                 except FileNotFoundError:                      # während des Packens weggeräumt
                     pass
+        os.replace(tmp, out)
+    except Exception as e:                                     # noqa: BLE001
+        tmp.unlink(missing_ok=True)
+        res["err"] = repr(e)
+        print(f"[download] Packen fehlgeschlagen: {e!r}", file=sys.stderr, flush=True)
 
 
 def main(argv: list[str]) -> None:

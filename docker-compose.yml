@@ -23,6 +23,9 @@ services:
       # Mit ARCHIV_FTP werden sie zusätzlich hochgeladen und 30 Tage danach lokal gelöscht (ARCHIV_LOKAL_TAGE, 0 = behalten).
       # ARCHIV_FTP: "ftps://benutzer:passwort@server/pfad"   # Sonderzeichen im Passwort %-kodieren (@ -> %40)
       # ARCHIV_LOKAL_TAGE: "30"
+      # Download der Rohdaten über die Live-Seite (deploy/server.py): mit Schlüssel nur für dich, oder ganz aus
+      # DOWNLOAD_TOKEN: "langer-zufaelliger-text"   # Live-Seite dann mit live.html?token=… aufrufen
+      # DOWNLOAD_AUS: "1"
       TZ: Europe/Berlin
     volumes:
       - hobbyflood_live:/app/data/live       # Rohdaten jedes Abrufs

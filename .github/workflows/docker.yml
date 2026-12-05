@@ -57,6 +57,7 @@ jobs:
           docker run --rm hobbyflood:test python -c "import routing; assert routing._load_lib(); print('C-Rechenkern ok')"
           docker run --rm hobbyflood:test python test_rain.py
           docker run --rm hobbyflood:test python test_archiv.py
+          docker run --rm hobbyflood:test python test_server.py
           docker run --rm hobbyflood:test python -c "import importlib.util as u; assert not u.find_spec('scipy') and not u.find_spec('sklearn'); print('ohne scipy/sklearn')"
           docker run --rm hobbyflood:test sh -c "mkdir -p /tmp/a && python live_eval.py --archiv /tmp/a --out /tmp/a/x.html --cache /tmp/a/c"
           docker image ls hobbyflood:test
