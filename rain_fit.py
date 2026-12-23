@@ -29,6 +29,8 @@ import routing as R
 import routing_fit as RF
 from geo import utm32_to_wgs84
 
+import snow as SN
+
 HERE = Path(__file__).parent
 DT = R.DT_H
 
@@ -174,6 +176,8 @@ def rain_frames(Qindex: pd.DatetimeIndex, shift_h: float = 1.0, extra: dict | No
             rr = r.reindex(idx).interpolate(limit=6, limit_area="inside") * fac
             h = pd.concat([rr, hh])
             info[k]["radar_vor_2004"] = dict(faktor=round(fac, 3), ab=str(idx[0]), fehlend=round(float(rr.isna().mean()), 4))
+        if SN.ON and k in SN.ELEV:                            # Schneedecke: Zufluss = Regen + Schmelze (snow.py)
+            h = SN.apply(h, k)
         frames[k] = RN.areal_frame(h, Qindex)
         if radar is not None and exc is not None:             # Radar-Zusatzgrößen; ohne Radar aus dem Stationsmittel (unterschätzt Schauerzellen)
             hr = pd.date_range(hst.index.min(), hst.index.max(), freq="1h")

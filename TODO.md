@@ -1,5 +1,13 @@
 # Offene Punkte
 
+## Modell-Durchsicht 22./23.12.2026
+
+- **Befund Warnungen (Kreuzvalidierung 2004–2022, mit gemessenem Regen als Vorhersage):** Die 13 Fälle ab HQ10 sind vier Ereignisse. Juli 2021 wird an allen acht Pegeln 38–47 h vorher gewarnt; Juni 2018 (Echtershausen, Wiersdorf, Prümzurlay), Juni 2016 (Seffern) und Januar 2021 (Prüm 2, Schneeschmelze) mit 0 bis 0,25 h. Verpasste HQ2 sitzen an den Oberläufen (13 von 15 an Giesdorf, Prüm 2, Seffern, Sinspelt), Fehlalarme an den Unterläufen. Der Fehler der Regenvorhersage steckt in keiner dieser Zahlen.
+- **Befund Gewitter (RADKLIM, 23.12.2026):** Der Regen fehlte nicht. 31.05./01.06.2018: Prüm 2 55 mm (Radar) / 68 mm (Stationen) Regen, 14 mm Abfluss, 9,5 m³/s; Zwischengebiet Echtershausen 59 / 81 mm Regen, 35 mm Abfluss, 222 m³/s. Dort fielen auf 15 % der Fläche über 80 mm (bis 118 mm), in Prüm 2 höchstens 75 mm. Das Modell (Satz „alle“, mit gemessenem Regen) gibt für Echtershausen 6 h vorher 80, 3 h vorher 38 m³/s; für Seffern 05.06.2016 17 statt 62 m³/s; für Prüm 2 2018 13 statt 9,5 m³/s.
+- [ ] **Schnellabfluss je Radarzelle** oberhalb einer Schwelle, über das Gebiet summiert, eigener kurzer Speicher; soll den Sättigungsüberschuss auf dem Gebietsmittel ersetzen. RADKLIM-Stundenwerte 2004–2022 sind dafür zugeschnitten (`radar_crop.py`, nicht im Repo). Im Betrieb aus dem laufenden Radar (RADOLAN RW); Vorwarnung bei Gewittern dann die Reaktionszeit des Gebiets, nicht mehr.
+- [ ] **Schneedecke (`snow.py`, Schalter `PRUEM_SNOW=1`, aus):** Grad-Tag-Verfahren je Teilgebiet mit Tageswerten der Temperatur (Schneifelforsthaus, Olsdorf) und Anhebung des Speichers auf die gemessene Schneehöhe (2 mm Wasser je cm; Regenmesser fangen Schnee schlecht: Januar 2021 wuchs die Schneedecke von 11 auf 31 cm bei 10 mm gemessenem Niederschlag). Erster Test ohne Neuanpassung, Satz „alle“, 155 Winterscheitel 2004–2022 (je Pegel die Tage über dem 99,7-%-Abfluss), Scheitel Modell / Messung im Median: mit Schnee davor (67 Fälle) 24 h vorher 0,55 → 0,65, 12 h 0,76 → 0,81; Oberläufe mit Schnee (36) 24 h 0,40 → 0,58; ohne Schnee (88) 0,60 → 0,57. Keine Überschätzung über das 1,5-Fache 12 h vorher. Prüm 2 29.01.2021 24 h vorher 0,22 → 0,38, Echtershausen 0,53 → 0,88. Ohne Schneehöhe (nur Grad-Tag) kein Gewinn. Offen: Neuanpassung und Kreuzvalidierung mit Warnstatistik (Fehlalarme bei Tauwetter ohne Hochwasser), Höhen der Teilgebiete aus einem Geländemodell statt geschätzt, Stundentemperatur, Schneehöhe im Live-Betrieb (Tageswerte kommen einen Tag später), die 1990er (Dezember 1991, Januar 1995).
+
+
 Stand 22.11.2026. Reihenfolge innerhalb der Abschnitte nach erwarteter Wirkung.
 
 ## Vor dem Sturm am 17./18.11.2026
