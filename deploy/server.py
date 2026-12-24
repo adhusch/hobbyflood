@@ -141,9 +141,12 @@ class Handler(SimpleHTTPRequestHandler):
             if p == "/download":
                 self._zip(parse_qs(u.query))
                 return
-        except (BrokenPipeError, ConnectionResetError):
+            if p == "/gesund":                                 # für die Zustandsprüfung des Containers: klein, ohne Dateizugriff
+                self._plain(200, "ok")
+                return
+            super().do_GET()
+        except (BrokenPipeError, ConnectionResetError):        # Gegenstelle hat aufgelegt (z. B. Zustandsprüfung, die den Inhalt nicht liest)
             return
-        super().do_GET()
 
     def log_message(self, fmt, *args):                         # Zugangsschlüssel nicht ins Protokoll schreiben
         super().log_message(fmt, *[re.sub(r"token=[^&\s]*", "token=***", a) if isinstance(a, str) else a for a in args])
