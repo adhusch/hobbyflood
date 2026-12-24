@@ -1,13 +1,15 @@
-"""Tagesarchive der Live-Daten: packt Rohabrufe und archivierte Seiten älter als KEEP_DAYS Tage je Tag zu einem tar.xz, prüft das Archiv gegen
-die Dateien und löscht erst dann die Dateien. Optional werden die Tagesarchive per FTP/FTPS hochgeladen.
+"""Tagesarchive der Live-Daten: packt Rohabrufe und archivierte Seiten je Tag zu einem tar.xz, prüft das Archiv gegen die Dateien und löscht
+erst dann die Dateien. Optional werden die Tagesarchive per FTP/FTPS hochgeladen.
 
-    python archiv.py run [--tage 14] [--max-tage 3]     packen (höchstens --max-tage Tage je Aufruf) und, wenn ARCHIV_FTP gesetzt ist, hochladen
-    python archiv.py liste                              Tagesarchive mit Größe und Stand des Hochladens
+    python archiv.py run [--tage 14] [--roh-tage 1] [--max-tage 3]   packen (höchstens --max-tage Tage je Aufruf) und, mit ARCHIV_FTP, hochladen
+    python archiv.py liste                                           Tagesarchive mit Größe und Stand des Hochladens
 
 Ablage: data/live/archiv/roh_JJJJMMTT.tar.xz (Ordner raw_JJJJMMTTTHHMMZ des Tages, UTC) und gui/archiv/tage/seiten_JJJJMMTT.tar.xz
-(live_JJJJMMTTTHHMMZ.html). Die Rohabrufe eines Tages (rund 30 MB) werden so rund 0,45 MB groß, weil sich die stündlichen Abrufe fast gleichen;
-die Seiten eines Tages (rund 30 MB) rund 3 MB. Ungepackt bleiben die letzten KEEP_DAYS Tage: die braucht live_eval.py (14 Tage) und der Download
-auf der Live-Seite (bis 7 Tage).
+(live_JJJJMMTTTHHMMZ.html). Jeder Rohabruf ist ein Komplettabzug (2,2 MB: Pegelverlauf der letzten Tage, 500 Tage Stundenregen je Station, ICON),
+von dem je Lauf nur wenige Werte neu sind. Ungepackt sind das 54 MB am Tag, als Tagesarchiv rund 0,45 MB, weil xz die Wiederholungen erkennt.
+Deshalb werden Rohabrufe schon nach einem Tag gepackt (ARCHIV_ROH_TAGE, --roh-tage; bis 24.12.2026 nach 14 Tagen: 760 MB für 14 Tage): Der
+Betrieb liest nur den neuesten Abruf, live_training.py liest die Tagesarchive. Seiten (ein Tag rund 40 MB, gepackt rund 3 MB) bleiben
+14 Tage einzeln, weil live_eval.py sie auswertet (ARCHIV_TAGE, --tage).
 
 Hochladen (aus, solange ARCHIV_FTP fehlt): ARCHIV_FTP=ftps://benutzer:passwort@server[:port]/pfad (ftp:// ohne Verschlüsselung; Sonderzeichen
 im Passwort mit %-Kodierung, z. B. @ als %40). Jedes Archiv
@@ -32,7 +34,8 @@ from urllib.parse import unquote, urlparse
 HERE = Path(__file__).parent
 LIVE = HERE / "data" / "live"
 PAGES = HERE / "gui" / "archiv"
-KEEP_DAYS = 14
+KEEP_DAYS = 14                                                 # Seiten: so lange einzeln (live_eval.py wertet 14 Tage aus)
+KEEP_RAW_DAYS = 1                                              # Rohabrufe: der Betrieb braucht nur den neuesten; heute und gestern bleiben ungepackt
 XZ_PRESET = 6                                                  # -9 bringt 3 % und braucht 2,5-mal so lange und 7-mal so viel Speicher
 
 
@@ -114,14 +117,15 @@ def pack_day(items: list[Path], base: Path, arc: Path) -> bool:
     return True
 
 
-def due_days(live: Path, pages: Path, keep_days: int, now: datetime | None = None) -> list[tuple[str, str]]:
-    """(Art, Tag) aller Tage vor dem Aufbewahrungszeitraum, älteste zuerst."""
+def due_days(live: Path, pages: Path, keep_days: int, now: datetime | None = None, keep_raw_days: int | None = None) -> list[tuple[str, str]]:
+    """(Art, Tag) aller Tage vor dem Aufbewahrungszeitraum, älteste zuerst. Rohabrufe haben eine eigene, kürzere Frist (keep_raw_days)."""
     now = now or datetime.now(timezone.utc)
     lim = (now - timedelta(days=keep_days)).strftime("%Y%m%d")
+    lim_raw = (now - timedelta(days=keep_days if keep_raw_days is None else keep_raw_days)).strftime("%Y%m%d")
     out = set()
     for d in live.glob("raw_*"):
         t = _day(d.name)
-        if d.is_dir() and t and t < lim:
+        if d.is_dir() and t and t < lim_raw:
             out.add(("roh", t))
     for f in pages.glob("live_*.html"):
         t = _day(f.name)
@@ -130,9 +134,10 @@ def due_days(live: Path, pages: Path, keep_days: int, now: datetime | None = Non
     return sorted(out, key=lambda x: (x[1], x[0]))
 
 
-def pack(live: Path = LIVE, pages: Path = PAGES, keep_days: int = KEEP_DAYS, max_days: int = 3, now: datetime | None = None) -> list[Path]:
+def pack(live: Path = LIVE, pages: Path = PAGES, keep_days: int = KEEP_DAYS, max_days: int = 3, now: datetime | None = None,
+         keep_raw_days: int | None = None) -> list[Path]:
     done = []
-    for kind, day in due_days(live, pages, keep_days, now)[: max_days * 2]:
+    for kind, day in due_days(live, pages, keep_days, now, keep_raw_days)[: max_days * 2]:
         if kind == "roh":
             items, base, arc = sorted(d for d in live.glob(f"raw_{day}T*") if d.is_dir()), live, live / "archiv" / f"roh_{day}.tar.xz"
         else:
@@ -263,6 +268,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["run", "liste"])
     ap.add_argument("--tage", type=int, default=int(os.environ.get("ARCHIV_TAGE", KEEP_DAYS)), help="so viele Tage ungepackt lassen")
+    ap.add_argument("--roh-tage", type=int, default=int(os.environ.get("ARCHIV_ROH_TAGE", KEEP_RAW_DAYS)), help="so viele Tage Rohabrufe ungepackt lassen")
     ap.add_argument("--max-tage", type=int, default=3, help="höchstens so viele Tage je Aufruf packen (der erste Aufruf nach dem Update)")
     a = ap.parse_args(argv)
     if a.cmd == "liste":
@@ -271,7 +277,7 @@ def main(argv: list[str] | None = None) -> None:
             s = st.get(p.name)
             print(f"{p.name:28s} {p.stat().st_size / 1e6:6.2f} MB  {'hochgeladen ' + s['zeit'] if s else 'nur lokal'}")
         return
-    pack(keep_days=a.tage, max_days=a.max_tage)
+    pack(keep_days=a.tage, max_days=a.max_tage, keep_raw_days=a.roh_tage)
     url = os.environ.get("ARCHIV_FTP", "").strip()
     if url:
         upload(url, keep_local_days=int(os.environ.get("ARCHIV_LOKAL_TAGE", "30")))

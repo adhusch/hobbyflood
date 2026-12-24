@@ -19,7 +19,8 @@ services:
       - "8080:8080"
     environment:
       INTERVAL_MIN: "60"        # Abstand der Läufe in Minuten (Quellen schonen: nicht unter 30)
-      # Tagesarchive (archiv.py): Rohabrufe und Seiten älter als 14 Tage werden je Tag gepackt (rund 3,5 MB statt 60 MB am Tag).
+      # Tagesarchive (archiv.py): Rohabrufe älter als 1 Tag (ARCHIV_ROH_TAGE) und Seiten älter als 14 Tage (ARCHIV_TAGE) werden je Tag gepackt
+      # (Rohdaten 0,5 statt 54 MB am Tag, Seiten 3 statt 40 MB).
       # Mit ARCHIV_FTP werden sie zusätzlich hochgeladen und 30 Tage danach lokal gelöscht (ARCHIV_LOKAL_TAGE, 0 = behalten).
       # ARCHIV_FTP: "ftps://benutzer:passwort@server/pfad"   # Sonderzeichen im Passwort %-kodieren (@ -> %40)
       # ARCHIV_LOKAL_TAGE: "30"
