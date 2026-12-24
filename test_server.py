@@ -68,6 +68,19 @@ def main() -> None:
             assert _get(f"{base}/download?stunden=24&was=seiten&token=geheim")[0] == 200
             del os.environ["DOWNLOAD_TOKEN"]
             assert _get(f"{base}/download/info")[0] == 200
+            assert _get(f"{base}/gesund")[:2] == (200, b"ok\n")
+            import socket                                      # Gegenstelle legt auf, ohne zu lesen: kein Fehler im Server
+            big = root / "gui" / "gross.html"
+            big.write_bytes(b"x" * 8_000_000)
+            errs = []
+            srv.handle_error = lambda *a: errs.append(a)
+            for _ in range(3):
+                c = socket.create_connection(("127.0.0.1", srv.server_address[1]))
+                c.sendall(b"GET /gross.html HTTP/1.0\r\n\r\n")
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, __import__("struct").pack("ii", 1, 0))
+                c.close()
+            time.sleep(1.0)
+            assert not errs, "abgebrochene Verbindung darf keinen Fehlerbericht auslösen"
         finally:
             srv.shutdown()
     print("alle Prüfungen bestanden (synthetische Daten)")
