@@ -47,6 +47,17 @@ def test_pack_and_extract() -> None:
             if "20261120" in name:
                 continue
             assert (out / name).read_bytes() == data, name
+    with tempfile.TemporaryDirectory() as t:                 # Rohabrufe früher als Seiten: nur der 20. bleibt (jetzt = 21.11., Frist 1 Tag)
+        root = Path(t)
+        _fill(root)
+        live, pages = root / "live", root / "pages"
+        now = datetime(2026, 11, 21, 12, tzinfo=timezone.utc)
+        done = archiv.pack(live, pages, keep_days=14, max_days=10, now=now, keep_raw_days=1)
+        assert sorted(a.name for a in done) == ["roh_20261101.tar.xz", "roh_20261102.tar.xz", "seiten_20261101.tar.xz", "seiten_20261102.tar.xz"]
+        now = datetime(2026, 11, 22, 0, 30, tzinfo=timezone.utc)
+        done = archiv.pack(live, pages, keep_days=14, max_days=10, now=now, keep_raw_days=1)
+        assert [a.name for a in done] == ["roh_20261120.tar.xz"] and not list(live.glob("raw_*")), "Rohabrufe nach einem Tag gepackt"
+        assert len(list(pages.glob("live_20261120*.html"))) == 2, "Seiten bleiben 14 Tage"
     print("Packen, Prüfen, Auspacken: ok")
 
 
