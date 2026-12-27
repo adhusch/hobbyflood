@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import tempfile
 import threading
@@ -69,6 +70,13 @@ def main() -> None:
             del os.environ["DOWNLOAD_TOKEN"]
             assert _get(f"{base}/download/info")[0] == 200
             assert _get(f"{base}/gesund")[:2] == (200, b"ok\n")
+            (root / "data" / "live" / "reihen").mkdir()
+            (root / "data" / "live" / "reihen" / "pegel_w_202612.csv").write_text("zeit_utc,26280504\n2026-12-01 10:00,40\n")
+            S._INFO_CACHE.clear()
+            S._rate.clear()
+            c, body, _ = _get(f"{base}/download?stunden=0&was=reihen")
+            assert c == 200 and zipfile.ZipFile(io.BytesIO(body)).namelist() == ["reihen/pegel_w_202612.csv"]
+            assert json.loads(_get(f"{base}/download/info")[1])["0"]["mb_reihen"] == 0.0
             import socket                                      # Gegenstelle legt auf, ohne zu lesen: kein Fehler im Server
             big = root / "gui" / "gross.html"
             big.write_bytes(b"x" * 8_000_000)
