@@ -5,6 +5,7 @@
     /download?stunden=24&was=alles     Zip mit allem aus den letzten 24 Stunden; stunden nur 24, 72, 168 oder 0 (= alles)
               was=roh                  nur Rohdaten (data/live/raw_*: Pegel, Stationsregen, ICON; dazu data/live/*.json und Tagesarchive)
               was=seiten               nur Seiten (gui/archiv/live_*.html, dazu live.html, auswertung.html und Tagesarchive)
+              was=reihen               nur das Zeitreihenarchiv (data/live/reihen/*.csv, reihen.py), immer ganz
     /download/info                     JSON: Zahl der Läufe und Größe je Zeitraum (für die Live-Seite)
 
 Schutz gegen Überlastung (der Endpunkt ist ohne Anmeldung erreichbar, der Rechner klein):
@@ -37,7 +38,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 HOURS = {"24": 24.0, "72": 72.0, "168": 168.0, "0": 0.0}      # die Zeiträume der Live-Seite; alles andere: 400
-WAS = ("alles", "roh", "seiten")
+WAS = ("alles", "roh", "seiten", "reihen")
 FULL_TTL_S = 6 * 3600                                          # stunden=0 höchstens alle 6 h neu packen
 RATE_N, RATE_S = 10, 600                                       # je Adresse höchstens 10 Downloads in 10 min
 MAX_SENDING = 3                                                # gleichzeitige Downloads
@@ -54,6 +55,8 @@ def _collect(root: Path, hours: float, was: str) -> list[tuple[Path, str]]:
     cutoff = time.time() - hours * 3600 if hours > 0 else 0.0
     live, gui = root / "data" / "live", root / "gui"
     files: list[tuple[Path, str]] = []
+    if was in ("alles", "reihen"):                                # Zeitreihenarchiv (reihen.py): immer ganz, unabhängig vom Zeitraum
+        files += [(f, f"reihen/{f.name}") for f in sorted((live / "reihen").glob("*.csv")) if f.is_file()]
     if was in ("alles", "roh"):
         for d in sorted(live.glob("raw_*")):
             if d.is_dir() and d.stat().st_mtime >= cutoff:
@@ -103,6 +106,7 @@ def _info(root: Path) -> dict:
         except OSError:
             pass
     extra = sum((gui / n).stat().st_size for n in ("live.html", "auswertung.html") if (gui / n).is_file())
+    reihen = sum(f.stat().st_size for f in (live / "reihen").glob("*.csv") if f.is_file())
     arc_raw = [(_day_end(f.name), f.stat().st_size) for f in (live / "archiv").glob("roh_*.tar.xz")]
     arc_pages = [(_day_end(f.name), f.stat().st_size) for f in (gui / "archiv" / "tage").glob("seiten_*.tar.xz")]
     now, out = time.time(), {}
@@ -113,7 +117,7 @@ def _info(root: Path) -> dict:
         ar = sum(b for t, b in arc_raw if t >= cut)               # Tagesarchive (archiv.py): als Läufe nicht gezählt, nur die Größe
         ap = sum(b for t, b in arc_pages if t >= cut)
         out[str(h)] = dict(laeufe=len(r), seiten=len(p_), mb_roh=round((sum(r) + js + ar) / 1e6, 1), mb_seiten=round((sum(p_) + extra + ap) / 1e6, 1),
-                           tage_gepackt=len([1 for t, _ in arc_raw if t >= cut]))
+                           tage_gepackt=len([1 for t, _ in arc_raw if t >= cut]), mb_reihen=round(reihen / 1e6, 1))
     _INFO_CACHE[str(root)] = (time.time(), out)
     return out
 
@@ -179,7 +183,7 @@ class Handler(SimpleHTTPRequestHandler):
     def _zip(self, q: dict) -> None:
         h, was = q.get("stunden", ["24"])[0], q.get("was", ["alles"])[0]
         if len(q.get("stunden", [])) > 1 or len(q.get("was", [])) > 1 or h not in HOURS or was not in WAS:
-            self._plain(400, "stunden: 24, 72, 168 oder 0; was: alles, roh oder seiten")
+            self._plain(400, "stunden: 24, 72, 168 oder 0; was: alles, roh, seiten oder reihen")
             return
         token = os.environ.get("DOWNLOAD_TOKEN", "")
         if token:

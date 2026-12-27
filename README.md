@@ -736,6 +736,25 @@ Jetzt:
 
 Platte: Rohdaten rund 2,2 MB je Lauf (rund 50 MB am Tag) und Seiten 1,3 MB je Lauf (rund 30 MB am Tag), zusammen rund 30 GB im Jahr. Dafür gibt es seit 29.11.2026 Tagesarchive (unten).
 
+## Zeitreihenarchiv (27.12.2026)
+
+`reihen.py` läuft nach jedem Lauf (`deploy/run_live.sh`) und hängt die neuen Werte des Abrufs an Monatsdateien in `data/live/reihen/` an. Dort steht jeder Wert einmal, als CSV mit Zeit in UTC:
+
+| Datei | Inhalt |
+|---|---|
+| `pegel_w_JJJJMM.csv`, `pegel_q_JJJJMM.csv` | Wasserstand (cm) und Abfluss (m³/s) der acht Landespegel, 15 min |
+| `kommunal_w_JJJJMM.csv` | Wasserstand der kommunalen Messstellen und des Stausees Bitburg, 15 min (ungeprüfte Rohdaten der Betreiber) |
+| `regen_stunde_JJJJMM.csv`, `regen_10min_JJJJMM.csv` | DWD-Stationsniederschlag, mm |
+| `hvz_vorhersage_JJJJMM.csv` | amtliche Vorhersage der Hochwasservorhersagezentrale je Ausgabe (p10 bis p90), wo veröffentlicht |
+| `icon_d2_JJJJMM.csv`, `icon_ruc_JJJJMM.csv` | Regenvorhersage je Modelllauf an den neun Stationspunkten, mm je Stunde |
+| `stationen.csv` | Kennung, Name bzw. Lage, Art |
+
+Nicht enthalten sind die Ensembles, ICON-EU/global und die Nachbarschaftsläufe (je Lauf einige hunderttausend Werte) sowie die Bodenfeuchte (sie steht nicht im Rohabruf). Die Ensembles bleiben vollständig in den Tagesarchiven der Rohabrufe; aus denen lässt sich das Zeitreihenarchiv auch neu aufbauen.
+
+Regeln: Meldet ein späterer Abruf für denselben Zeitpunkt einen anderen Wert, gilt der spätere. Ältere Tagesarchive werden nach und nach nachgefüllt (4 je Lauf, neueste zuerst); dabei bleibt stehen, was schon da ist. Beim ersten Lauf kommen die 500 Tage Stundenregen aus der DWD-Datei mit hinein. Download auf der Live-Seite: „Zeitreihenarchiv (CSV)“ bzw. `/download?stunden=0&was=reihen`; „alles“ enthält es ebenfalls. `python reihen.py liste` zeigt die Dateien.
+
+Geprüft am Rohdaten-Download vom 24.12.2026 (47 Abrufe und 39 Tagesarchive, 14.11. bis 24.12.): 34 s für alles auf dem Entwicklungsrechner, Spitze 360 MB beim Nachfüllen aller Archive in einem Zug. Ergebnis 9,9 MB CSV (als Zip 1,4 MB): Pegel lückenlos alle 15 min vom 09.11. bis 24.12. (4.341 Zeitpunkte), alle 3.848 Wasserstandswerte des letzten Abrufs stimmen überein, 300 ICON-D2-Läufe und 802 RUC-Läufe. Lücken bei den ICON-Läufen: 28.–29.11. und 30.11.–02.12. (keine Abrufe). Rund 5,5 MB je Monat. `test_reihen.py` prüft die Regeln an synthetischen Abrufen.
+
 ## Tagesarchive der Rohdaten und Seiten (29.11.2026)
 
 **Nachtrag 24.12.2026:** Rohabrufe werden schon nach einem Tag gepackt statt nach 14 (`ARCHIV_ROH_TAGE`, Standard 1). Anlass: 760 MB Rohdaten für 14 Tage auf dem Pi. Jeder Abruf ist ein Komplettabzug von 2,2 MB (ICON 1,0 MB, Pegelverlauf 0,8 MB, 500 Tage Stundenregen je Station 0,34 MB), von dem je Lauf nur wenige Werte neu sind; 25 Abrufe am Tag sind 54 MB, als Tagesarchiv 0,45 MB. Der Betrieb liest nur den neuesten Abruf (`live.latest_raw`), das Nachtraining die Tagesarchive. Am Download vom 19.11. geprüft: 207 MB werden 101 MB (zwei Tage einzeln) plus 1,7 MB Archive, `live_training.py` findet danach alle 131 Abrufe. Für 14 Tage sind das rund 115 MB statt 760 MB. Der erste Absatz unten beschreibt den Stand davor. Die Live-Seite nennt im Abschnitt „Daten herunterladen“ jetzt einzelne Läufe und gepackte Tage getrennt. Seiten bleiben 14 Tage einzeln (rund 570 MB), weil `live_eval.py` sie auswertet.
