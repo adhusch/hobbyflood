@@ -94,6 +94,19 @@ def main() -> None:
         b = pd.read_csv(out / "bodenfeuchte_202611.csv", index_col=0)
         assert r["abrufe"] == 1 and list(b.index) == ["2026-11-19", "2026-11-20"] and b.loc["2026-11-19", "P2"] == 101.5
         assert b.loc["2026-11-20", "P2"] == 102.5, "die Tabelle des Betriebs ist der neuere Stand und gilt"
+        import numpy as np                                      # Radar-Ausschnitt: überall 2,0 mm, eine Zelle in P2 mit 30 mm, eine Stunde ganz ohne Daten
+        import radar_live
+        box, Wt = radar_live.load_weights()
+        cube = np.full((2, box[1] - box[0], box[3] - box[2]), 20, np.uint16)
+        r, c = np.unravel_index(np.argmax(Wt["P2"]), Wt["P2"].shape)
+        cube[0, r, c] = 300
+        cube[1] = radar_live.NODATA
+        np.savez_compressed(d / "radar_rw.npz", zeit=np.array(["2026-11-20 10:00", "2026-11-20 11:00"]), box=np.array(box), werte=cube)
+        (live / "raw_20261120T1100Z").rename(live / "raw_20261120T1130Z")
+        r_ = reihen.run(live, max_archives=0)
+        rm, rx = pd.read_csv(out / "radar_stunde_202611.csv", index_col=0), pd.read_csv(out / "radar_max_202611.csv", index_col=0)
+        assert r_["abrufe"] == 1 and list(rm.index) == ["2026-11-20 10:00"], "Stunde ohne Daten gibt keine Zeile"
+        assert rm.loc["2026-11-20 10:00", "SI"] == 2.0 and 2.0 < rm.loc["2026-11-20 10:00", "P2"] < 3.5 and rx.loc["2026-11-20 10:00", "P2"] == 30.0
         before = {f.name: f.stat().st_mtime_ns for f in out.glob("*.csv")}
         r = reihen.run(live, max_archives=5)
         assert r == dict(abrufe=0, archive=0, dateien=0, offen=0) and before == {f.name: f.stat().st_mtime_ns for f in out.glob("*.csv")}

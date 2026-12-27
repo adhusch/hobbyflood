@@ -15,6 +15,8 @@ ICON-Läufe. Neu sind je Lauf nur wenige Werte. Hier steht jeder Wert einmal, in
     icon_d2_JJJJMM.csv        ICON-D2-Regenvorhersage je Modelllauf an den neun Stationspunkten, mm je Stunde, ab Laufbeginn
     icon_ruc_JJJJMM.csv       ICON-RUC ebenso (stündliche Läufe)
     bodenfeuchte_JJJJMM.csv   Bodenfeuchte je Teilgebiet, % nutzbare Feldkapazität (DWD, 0-60 cm unter Gras), täglich
+    radar_stunde_JJJJMM.csv   Radarregen (DWD RADOLAN RW) als Gebietsmittel je Teilgebiet, mm je Stunde, Zeit = Ende der Stunde
+    radar_max_JJJJMM.csv      größte Radarzelle (1 km) im Teilgebiet, mm je Stunde
     stationen.csv             Kennung, Name, Art
 
 Nicht enthalten: die Ensembles (ICON-D2-EPS, 7-Tage-Ensemble), ICON-EU/global und die Nachbarschaftsläufe. Sie sind je Lauf einige hunderttausend
@@ -50,7 +52,8 @@ KOMMUNAL = {"1034232010": "Hermespand", "1034232020": "Niederprüm", "1034232030
             "1034232250": "Nimsreuland", "1034232260": "Rittersdorf", "1034232270": "Dockendorf", "26280366": "Stausee Bitburg"}
 # Tabelle -> Schlüsselspalten (die erste bestimmt den Monat der Datei)
 KEYS = {"pegel_w": ["zeit_utc"], "pegel_q": ["zeit_utc"], "kommunal_w": ["zeit_utc"], "regen_stunde": ["zeit_utc"], "regen_10min": ["zeit_utc"],
-        "hvz_vorhersage": ["ausgabe_utc", "pegel", "groesse", "zeit_utc"], "icon_d2": ["lauf_utc", "zeit_utc"], "icon_ruc": ["lauf_utc", "zeit_utc"], "bodenfeuchte": ["datum"]}
+        "hvz_vorhersage": ["ausgabe_utc", "pegel", "groesse", "zeit_utc"], "icon_d2": ["lauf_utc", "zeit_utc"], "icon_ruc": ["lauf_utc", "zeit_utc"], "bodenfeuchte": ["datum"],
+        "radar_stunde": ["zeit_utc"], "radar_max": ["zeit_utc"]}
 RAIN_DAYS = 10                                                # Stundenregen: je Abruf nur die letzten Tage (die Datei reicht 500 Tage zurück)
 FMT = "%Y-%m-%d %H:%M"
 
@@ -163,6 +166,25 @@ def _soil(rows: Rows, raw: bytes) -> None:
                 pass
 
 
+_RW: dict = {}
+
+
+def _radar(rows: Rows, raw: bytes) -> None:
+    """radar_rw.npz (radar_live.py): Ausschnitte der Stundensummen -> Gebietsmittel und größte Zelle je Teilgebiet, mm. Zeit = Ende der Stunde, UTC."""
+    import radar_live as RL
+    if "w" not in _RW:
+        _RW["box"], _RW["w"] = RL.load_weights()
+    stamps, cube, box = RL.read_npz(raw)
+    if box != _RW["box"]:
+        raise ValueError(f"Ausschnitt {box} passt nicht zu den Gewichten {_RW['box']}")
+    for t, v in zip(stamps, cube):
+        mean, mx = RL.areal(v, _RW["w"])
+        for k, x in mean.items():
+            rows.put("radar_stunde", (t,), k, x)
+        for k, x in mx.items():
+            rows.put("radar_max", (t,), k, x)
+
+
 def collect(rows: Rows, read, names: list[str], stamp: str, full_rain: bool = False, hourly_rain: bool = True) -> None:
     """Einen Rohabruf einsammeln. read(name) -> bytes; names = Dateien des Abrufs (relativ); stamp = 'JJJJMMTTTHHMMZ' aus dem Ordnernamen."""
     try:
@@ -177,6 +199,8 @@ def collect(rows: Rows, read, names: list[str], stamp: str, full_rain: bool = Fa
                 _hvz(rows, read(n))
             elif base == "icon.json":
                 _icon(rows, read(n))
+            elif base == "radar_rw.npz":
+                _radar(rows, read(n))
             elif base == "bodenfeuchte.csv":
                 _soil(rows, read(n))
             elif base.startswith("stundenwerte_RR_") and base.endswith(".zip"):

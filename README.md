@@ -748,6 +748,7 @@ Platte: Rohdaten rund 2,2 MB je Lauf (rund 50 MB am Tag) und Seiten 1,3 MB je La
 | `hvz_vorhersage_JJJJMM.csv` | amtliche Vorhersage der Hochwasservorhersagezentrale je Ausgabe (p10 bis p90), wo veröffentlicht |
 | `icon_d2_JJJJMM.csv`, `icon_ruc_JJJJMM.csv` | Regenvorhersage je Modelllauf an den neun Stationspunkten, mm je Stunde |
 | `bodenfeuchte_JJJJMM.csv` | Bodenfeuchte je Teilgebiet, % nutzbare Feldkapazität (DWD), täglich |
+| `radar_stunde_JJJJMM.csv`, `radar_max_JJJJMM.csv` | Radarregen (DWD RADOLAN RW): Gebietsmittel je Teilgebiet und größte 1-km-Zelle, mm je Stunde (seit 27.12.2026) |
 | `stationen.csv` | Kennung, Name bzw. Lage, Art |
 
 Seit 27.12.2026 (abends) kommt `bodenfeuchte_JJJJMM.csv` dazu (Bodenfeuchte je Teilgebiet, % nutzbare Feldkapazität, täglich): `live.py fetch` legt die letzten 30 Tage als `bodenfeuchte.csv` in jeden Rohabruf, und `reihen.py` übernimmt zusätzlich die ganze Tabelle des Betriebs (`data/live/bodenfeuchte.csv`), also auch die Tage davor. Nicht enthalten sind die Ensembles, ICON-EU/global und die Nachbarschaftsläufe (je Lauf einige hunderttausend Werte). Die Ensembles bleiben vollständig in den Tagesarchiven der Rohabrufe; aus denen lässt sich das Zeitreihenarchiv auch neu aufbauen.
@@ -755,6 +756,14 @@ Seit 27.12.2026 (abends) kommt `bodenfeuchte_JJJJMM.csv` dazu (Bodenfeuchte je T
 Regeln: Meldet ein späterer Abruf für denselben Zeitpunkt einen anderen Wert, gilt der spätere. Ältere Tagesarchive werden nach und nach nachgefüllt (4 je Lauf, neueste zuerst); dabei bleibt stehen, was schon da ist. Beim ersten Lauf kommen die 500 Tage Stundenregen aus der DWD-Datei mit hinein. Download auf der Live-Seite: „Zeitreihenarchiv (CSV)“ bzw. `/download?stunden=0&was=reihen`; „alles“ enthält es ebenfalls. `python reihen.py liste` zeigt die Dateien.
 
 Geprüft am Rohdaten-Download vom 24.12.2026 (47 Abrufe und 39 Tagesarchive, 14.11. bis 24.12.): 34 s für alles auf dem Entwicklungsrechner, Spitze 360 MB beim Nachfüllen aller Archive in einem Zug. Ergebnis 9,9 MB CSV (als Zip 1,4 MB): Pegel lückenlos alle 15 min vom 09.11. bis 24.12. (4.341 Zeitpunkte), alle 3.848 Wasserstandswerte des letzten Abrufs stimmen überein, 300 ICON-D2-Läufe und 802 RUC-Läufe. Lücken bei den ICON-Läufen: 28.–29.11. und 30.11.–02.12. (keine Abrufe). Rund 5,5 MB je Monat. `test_reihen.py` prüft die Regeln an synthetischen Abrufen.
+
+## Radarregen im Rohabruf (27.12.2026)
+
+Der Pi ruft jetzt bei jedem Lauf den Radarregen ab (`radar_live.py`, in `live.py fetch`): die Stundensummen RADOLAN RW des DWD von `opendata.dwd.de/weather/radar/radolan/rw/` (HDF5, rund 50–100 kB je Stunde). Geladen werden nur die Dateien zur vollen Stunde, die noch fehlen (Stand in `data/live/radar_stand.json`); nach einer Pause werden bis zu 48 Stunden nachgeholt, so weit hält der DWD die Dateien vor. In den Rohabruf kommt nur der Ausschnitt über dem Einzugsgebiet (`radar_rw.npz`, 65 × 37 Zellen von 1 km, wenige kB). `reihen.py` macht daraus das Gebietsmittel je Teilgebiet und die größte Zelle.
+
+Das Raster des Betriebs (DE1200, 1200 × 1100 Zellen, Polarstereographie auf dem WGS84-Ellipsoid) ist ein anderes als das von RADKLIM (`radar.py`, 1100 × 900, Kugel). Die Flächenanteile je Zelle stehen deshalb eigens in `data/radar/gewichte_de1200.json`, gerechnet aus den Umrissen (`python radar_live.py gewichte`). Geprüft: Die vier Ecken, die die Datei nennt, treffen die Projektion auf den Meter; die Flächen der Teilgebiete stimmen mit den Umrissen auf 0,6 % überein. Am 27.12.2026 05–10 UTC zeigte das Radar über Prüm 2 0,35 / 1,91 / 0,38 / 0,15 / 0,02 mm, der Regenmesser Schneifelforsthaus 0,25 / 1,24 / 0,10 / 1,20 / 0,00 mm: gleiche Hauptstunde, einzelne Stunden weichen ab (Punkt gegen Fläche). Mehr Vergleich gibt es noch nicht.
+
+Die Vorhersage rechnet weiter mit dem Stationsregen. Der Radarregen wird gesammelt, als Grundlage für einen Hinweis „Starkregen im Gebiet“ (TODO).
 
 ## Tagesarchive der Rohdaten und Seiten (29.11.2026)
 

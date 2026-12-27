@@ -155,6 +155,11 @@ def fetch() -> Path:
         print("   Bodenfeuchte:", BFL.update())
     except Exception as e:                                        # noqa: BLE001
         print("   Bodenfeuchte übersprungen:", repr(e)[:150])
+    try:                                                          # Radarregen (DWD RADOLAN RW): fehlende volle Stunden, Ausschnitt in den Rohabruf
+        import radar_live as RDL
+        print("   " + RDL.fetch(out, HERE / "data" / "live" / "radar_stand.json"))
+    except Exception as e:                                        # noqa: BLE001
+        print("   Radar übersprungen:", repr(e)[:150])
     try:                                                          # Stand der Bodenfeuchte in den Rohabruf (letzte 30 Tage), fürs Archiv
         if SM_LIVE_FILE.exists():
             lines = SM_LIVE_FILE.read_text(encoding="utf-8").splitlines()
