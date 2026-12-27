@@ -14,6 +14,7 @@ ICON-Läufe. Neu sind je Lauf nur wenige Werte. Hier steht jeder Wert einmal, in
     hvz_vorhersage_JJJJMM.csv amtliche Vorhersage der Hochwasservorhersagezentrale je Ausgabe (p10 bis p90), nur wo veröffentlicht
     icon_d2_JJJJMM.csv        ICON-D2-Regenvorhersage je Modelllauf an den neun Stationspunkten, mm je Stunde, ab Laufbeginn
     icon_ruc_JJJJMM.csv       ICON-RUC ebenso (stündliche Läufe)
+    bodenfeuchte_JJJJMM.csv   Bodenfeuchte je Teilgebiet, % nutzbare Feldkapazität (DWD, 0-60 cm unter Gras), täglich
     stationen.csv             Kennung, Name, Art
 
 Nicht enthalten: die Ensembles (ICON-D2-EPS, 7-Tage-Ensemble), ICON-EU/global und die Nachbarschaftsläufe. Sie sind je Lauf einige hunderttausend
@@ -49,7 +50,7 @@ KOMMUNAL = {"1034232010": "Hermespand", "1034232020": "Niederprüm", "1034232030
             "1034232250": "Nimsreuland", "1034232260": "Rittersdorf", "1034232270": "Dockendorf", "26280366": "Stausee Bitburg"}
 # Tabelle -> Schlüsselspalten (die erste bestimmt den Monat der Datei)
 KEYS = {"pegel_w": ["zeit_utc"], "pegel_q": ["zeit_utc"], "kommunal_w": ["zeit_utc"], "regen_stunde": ["zeit_utc"], "regen_10min": ["zeit_utc"],
-        "hvz_vorhersage": ["ausgabe_utc", "pegel", "groesse", "zeit_utc"], "icon_d2": ["lauf_utc", "zeit_utc"], "icon_ruc": ["lauf_utc", "zeit_utc"]}
+        "hvz_vorhersage": ["ausgabe_utc", "pegel", "groesse", "zeit_utc"], "icon_d2": ["lauf_utc", "zeit_utc"], "icon_ruc": ["lauf_utc", "zeit_utc"], "bodenfeuchte": ["datum"]}
 RAIN_DAYS = 10                                                # Stundenregen: je Abruf nur die letzten Tage (die Datei reicht 500 Tage zurück)
 FMT = "%Y-%m-%d %H:%M"
 
@@ -147,6 +148,21 @@ def _icon(rows: Rows, raw: bytes) -> None:
                     rows.put(table, (run, tt), sid, v)
 
 
+def _soil(rows: Rows, raw: bytes) -> None:
+    """bodenfeuchte.csv: Datum x Teilgebiet, % nutzbare Feldkapazität (0-60 cm unter Gras, DWD)"""
+    lines = raw.decode("utf-8").splitlines()
+    cols = lines[0].split(",")[1:]
+    for ln in lines[1:]:
+        p = ln.split(",")
+        if len(p) != len(cols) + 1 or len(p[0]) < 10:
+            continue
+        for c, v in zip(cols, p[1:]):
+            try:
+                rows.put("bodenfeuchte", (p[0][:10],), c, float(v))
+            except ValueError:
+                pass
+
+
 def collect(rows: Rows, read, names: list[str], stamp: str, full_rain: bool = False, hourly_rain: bool = True) -> None:
     """Einen Rohabruf einsammeln. read(name) -> bytes; names = Dateien des Abrufs (relativ); stamp = 'JJJJMMTTTHHMMZ' aus dem Ordnernamen."""
     try:
@@ -161,6 +177,8 @@ def collect(rows: Rows, read, names: list[str], stamp: str, full_rain: bool = Fa
                 _hvz(rows, read(n))
             elif base == "icon.json":
                 _icon(rows, read(n))
+            elif base == "bodenfeuchte.csv":
+                _soil(rows, read(n))
             elif base.startswith("stundenwerte_RR_") and base.endswith(".zip"):
                 if hourly_rain:
                     _rain(rows, base, read(n), since)
@@ -259,6 +277,16 @@ def run(live: Path = LIVE, out: Path | None = None, max_archives: int = 4) -> di
         st["regen_voll"] = True
         res["abrufe"] = len(new)
         _save(out, st)
+    sm = live / "bodenfeuchte.csv"                              # ganze Tabelle des Betriebs (auch die Tage vor dem ersten Rohabruf mit Bodenfeuchte)
+    if sm.exists() and st.get("bodenfeuchte_mtime") != int(sm.stat().st_mtime):
+        rows = Rows()
+        try:
+            _soil(rows, sm.read_bytes())
+            res["dateien"] += merge(rows, out)
+            st["bodenfeuchte_mtime"] = int(sm.stat().st_mtime)
+            _save(out, st)
+        except (OSError, ValueError, IndexError) as e:
+            print(f"[reihen] bodenfeuchte.csv: {type(e).__name__}: {e}", file=sys.stderr)
     if st.get("ab") and max_archives > 0:
         first_day = _stamp(st["ab"])[:8]
         done = set(st.get("archive", []))

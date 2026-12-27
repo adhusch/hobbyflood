@@ -155,6 +155,12 @@ def fetch() -> Path:
         print("   Bodenfeuchte:", BFL.update())
     except Exception as e:                                        # noqa: BLE001
         print("   Bodenfeuchte übersprungen:", repr(e)[:150])
+    try:                                                          # Stand der Bodenfeuchte in den Rohabruf (letzte 30 Tage), fürs Archiv
+        if SM_LIVE_FILE.exists():
+            lines = SM_LIVE_FILE.read_text(encoding="utf-8").splitlines()
+            (out / "bodenfeuchte.csv").write_text("\n".join(lines[:1] + lines[1:][-30:]) + "\n", encoding="utf-8")
+    except OSError as e:
+        print("   Bodenfeuchte nicht in den Rohabruf geschrieben:", repr(e)[:150])
     (out / "hvz.json").write_text(json.dumps(hvz), encoding="utf-8")
     st = station_table()
     base = "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/"

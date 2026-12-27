@@ -86,6 +86,14 @@ def main() -> None:
         assert len(z) == 3 and z.loc["2026-11-20 10:10", "04508"] == 1.5, "Fehlwert -999 nicht übernommen"
         st = pd.read_csv(out / "stationen.csv", dtype=str).set_index("kennung")
         assert st.loc["26280504", "name"] == "Prümzurlay" and st.loc["1034232010", "art"] == "kommunal"
+        (live / "bodenfeuchte.csv").write_text(",P2,SI\n2026-11-19,101.5,99.0\n2026-11-20,102.5,100.0\n")      # Tabelle des Betriebs
+        d = live / "raw_20261120T1100Z"
+        d.mkdir()
+        (d / "bodenfeuchte.csv").write_text(",P2,SI\n2026-11-20,103.0,100.5\n")                                  # im Rohabruf: Auszug zur Abrufzeit
+        r = reihen.run(live, max_archives=0)
+        b = pd.read_csv(out / "bodenfeuchte_202611.csv", index_col=0)
+        assert r["abrufe"] == 1 and list(b.index) == ["2026-11-19", "2026-11-20"] and b.loc["2026-11-19", "P2"] == 101.5
+        assert b.loc["2026-11-20", "P2"] == 102.5, "die Tabelle des Betriebs ist der neuere Stand und gilt"
         before = {f.name: f.stat().st_mtime_ns for f in out.glob("*.csv")}
         r = reihen.run(live, max_archives=5)
         assert r == dict(abrufe=0, archive=0, dateien=0, offen=0) and before == {f.name: f.stat().st_mtime_ns for f in out.glob("*.csv")}
