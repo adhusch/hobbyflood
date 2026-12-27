@@ -747,9 +747,10 @@ Platte: Rohdaten rund 2,2 MB je Lauf (rund 50 MB am Tag) und Seiten 1,3 MB je La
 | `regen_stunde_JJJJMM.csv`, `regen_10min_JJJJMM.csv` | DWD-Stationsniederschlag, mm |
 | `hvz_vorhersage_JJJJMM.csv` | amtliche Vorhersage der Hochwasservorhersagezentrale je Ausgabe (p10 bis p90), wo veröffentlicht |
 | `icon_d2_JJJJMM.csv`, `icon_ruc_JJJJMM.csv` | Regenvorhersage je Modelllauf an den neun Stationspunkten, mm je Stunde |
+| `bodenfeuchte_JJJJMM.csv` | Bodenfeuchte je Teilgebiet, % nutzbare Feldkapazität (DWD), täglich |
 | `stationen.csv` | Kennung, Name bzw. Lage, Art |
 
-Nicht enthalten sind die Ensembles, ICON-EU/global und die Nachbarschaftsläufe (je Lauf einige hunderttausend Werte) sowie die Bodenfeuchte (sie steht nicht im Rohabruf). Die Ensembles bleiben vollständig in den Tagesarchiven der Rohabrufe; aus denen lässt sich das Zeitreihenarchiv auch neu aufbauen.
+Seit 27.12.2026 (abends) kommt `bodenfeuchte_JJJJMM.csv` dazu (Bodenfeuchte je Teilgebiet, % nutzbare Feldkapazität, täglich): `live.py fetch` legt die letzten 30 Tage als `bodenfeuchte.csv` in jeden Rohabruf, und `reihen.py` übernimmt zusätzlich die ganze Tabelle des Betriebs (`data/live/bodenfeuchte.csv`), also auch die Tage davor. Nicht enthalten sind die Ensembles, ICON-EU/global und die Nachbarschaftsläufe (je Lauf einige hunderttausend Werte). Die Ensembles bleiben vollständig in den Tagesarchiven der Rohabrufe; aus denen lässt sich das Zeitreihenarchiv auch neu aufbauen.
 
 Regeln: Meldet ein späterer Abruf für denselben Zeitpunkt einen anderen Wert, gilt der spätere. Ältere Tagesarchive werden nach und nach nachgefüllt (4 je Lauf, neueste zuerst); dabei bleibt stehen, was schon da ist. Beim ersten Lauf kommen die 500 Tage Stundenregen aus der DWD-Datei mit hinein. Download auf der Live-Seite: „Zeitreihenarchiv (CSV)“ bzw. `/download?stunden=0&was=reihen`; „alles“ enthält es ebenfalls. `python reihen.py liste` zeigt die Dateien.
 
