@@ -17,6 +17,7 @@ ICON-Läufe. Neu sind je Lauf nur wenige Werte. Hier steht jeder Wert einmal, in
     bodenfeuchte_JJJJMM.csv   Bodenfeuchte je Teilgebiet, % nutzbare Feldkapazität (DWD, 0-60 cm unter Gras), täglich
     radar_stunde_JJJJMM.csv   Radarregen (DWD RADOLAN RW) als Gebietsmittel je Teilgebiet, mm je Stunde, Zeit = Ende der Stunde
     radar_max_JJJJMM.csv      größte Radarzelle (1 km) im Teilgebiet, mm je Stunde
+    schnee_tag_JJJJMM.csv     Tagesmittel der Temperatur und Schneehöhe am Morgen (cm) der DWD-Stationen Schneifelforsthaus und Olsdorf
     stationen.csv             Kennung, Name, Art
 
 Nicht enthalten: die Ensembles (ICON-D2-EPS, 7-Tage-Ensemble), ICON-EU/global und die Nachbarschaftsläufe. Sie sind je Lauf einige hunderttausend
@@ -53,7 +54,7 @@ KOMMUNAL = {"1034232010": "Hermespand", "1034232020": "Niederprüm", "1034232030
 # Tabelle -> Schlüsselspalten (die erste bestimmt den Monat der Datei)
 KEYS = {"pegel_w": ["zeit_utc"], "pegel_q": ["zeit_utc"], "kommunal_w": ["zeit_utc"], "regen_stunde": ["zeit_utc"], "regen_10min": ["zeit_utc"],
         "hvz_vorhersage": ["ausgabe_utc", "pegel", "groesse", "zeit_utc"], "icon_d2": ["lauf_utc", "zeit_utc"], "icon_ruc": ["lauf_utc", "zeit_utc"], "bodenfeuchte": ["datum"],
-        "radar_stunde": ["zeit_utc"], "radar_max": ["zeit_utc"]}
+        "radar_stunde": ["zeit_utc"], "radar_max": ["zeit_utc"], "schnee_tag": ["datum"]}
 RAIN_DAYS = 10                                                # Stundenregen: je Abruf nur die letzten Tage (die Datei reicht 500 Tage zurück)
 FMT = "%Y-%m-%d %H:%M"
 
@@ -166,6 +167,15 @@ def _soil(rows: Rows, raw: bytes) -> None:
                 pass
 
 
+def _snow(rows: Rows, raw: bytes) -> None:
+    """schnee.json (schnee_live.py): Tageswerte der DWD-Stationen -> Tagesmittel der Temperatur (°C) und Schneehöhe am Morgen (cm)."""
+    for sid, days in (json.loads(raw).get("kl") or {}).items():
+        for d, tmk, _, _, sh in days:
+            key = (f"{d[:4]}-{d[4:6]}-{d[6:8]}",)
+            rows.put("schnee_tag", key, f"{sid}_temperatur", tmk)
+            rows.put("schnee_tag", key, f"{sid}_schneehoehe", sh)
+
+
 _RW: dict = {}
 
 
@@ -199,6 +209,8 @@ def collect(rows: Rows, read, names: list[str], stamp: str, full_rain: bool = Fa
                 _hvz(rows, read(n))
             elif base == "icon.json":
                 _icon(rows, read(n))
+            elif base == "schnee.json":
+                _snow(rows, read(n))
             elif base == "radar_rw.npz":
                 _radar(rows, read(n))
             elif base == "bodenfeuchte.csv":

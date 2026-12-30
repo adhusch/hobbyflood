@@ -92,25 +92,87 @@ def depth_target(elev: float, index: pd.DatetimeIndex) -> np.ndarray:
 
 
 def run(p: np.ndarray, t: np.ndarray, ddf: float = DDF, t_snow: float = T_SNOW, rain_f: float = RAIN_F,
-        target: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Zufluss (mm/h) und Wasseräquivalent der Schneedecke (mm) aus Niederschlag p (mm/h) und Temperatur t. Fehlwerte: p bleibt NaN, Speicher bleibt.
+        target: np.ndarray | None = None, dt_h: float = 1.0, s0: float = 0.0, floor: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Zufluss (mm/h) und Wasseräquivalent der Schneedecke (mm) aus Niederschlag p (mm/h) und Temperatur t auf einem Raster mit Schritt dt_h.
+    Fehlwerte: p bleibt wie es ist, der Speicher bleibt. s0: Speicher zu Beginn.
     target: gemessenes Wasseräquivalent zur Messstunde (sonst NaN). Liegt mehr Schnee als gerechnet, wird der Speicher angehoben (Regenmesser fangen
-    Schnee schlecht); liegt keiner mehr, wird er geleert. Abgesenkt wird sonst nicht (die Dichte ist nur geschätzt)."""
-    out, swe = np.empty_like(p), np.empty_like(p)
-    s = 0.0
+    Schnee schlecht); liegt keiner mehr, wird er geleert. Abgesenkt wird sonst nicht (die Dichte ist nur geschätzt).
+    floor: wie target, hebt aber nur an und leert nie (Schneehöhe aus dem Wettermodell, wo noch keine Messung vorliegt)."""
+    out, swe = np.empty(len(p)), np.empty(len(p))
+    s = float(s0)
     for i in range(len(p)):
         pi, ti = p[i], t[i]
         if target is not None and np.isfinite(target[i]):
             s = 0.0 if target[i] <= 0.0 else max(s, target[i])
+        if floor is not None and np.isfinite(floor[i]) and floor[i] > s:
+            s = float(floor[i])
         if not np.isfinite(pi) or not np.isfinite(ti):
             out[i], swe[i] = pi, s
             continue
         rain = pi if ti >= t_snow else 0.0
-        s += pi - rain
-        melt = min(s, (ddf / 24.0 + rain_f * rain) * max(ti - T_MELT, 0.0))
-        s -= melt
+        s += (pi - rain) * dt_h
+        melt = min(s / dt_h, (ddf / 24.0 + rain_f * rain) * max(ti - T_MELT, 0.0))     # mm/h
+        s -= melt * dt_h
         out[i], swe[i] = rain + melt, s
     return out, swe
+
+
+def area_value(elev: float, hi, lo, zero_m: float | None = None):
+    """Wert auf der Höhe elev aus den Werten der oberen (Schneifelforsthaus) und unteren Station (Olsdorf): linear in der Höhe. Fehlt eine,
+    die andere: Temperatur mit festem Gradienten (zero_m None), Schneehöhe anteilig nach der Höhe (0 auf zero_m)."""
+    hi, lo = np.asarray(hi, float), np.asarray(lo, float)
+    w = (elev - LO[1]) / (HI[1] - LO[1])
+    both = lo + w * (hi - lo)
+    if zero_m is None:
+        one = np.where(np.isfinite(hi), hi + LAPSE * (elev - HI[1]), lo + LAPSE * (elev - LO[1]))
+    else:
+        one = hi * np.clip((elev - zero_m) / (HI[1] - zero_m), 0.0, 1.5)
+    return np.where(np.isfinite(both), both, one)
+
+
+class Live:
+    """Schneedecke im Live-Betrieb auf dem 15-min-Raster eines Laufs. Die Vergangenheit (gemessener Regen bis t0) wird einmal gerechnet;
+    jede Regenvorhersage setzt ab t0 mit dem Speicher von t0 fort."""
+
+    def __init__(self, i0: int, dt_h: float, temp: dict[str, np.ndarray], target: dict[str, np.ndarray], floor: dict[str, np.ndarray],
+                 p_obs: dict[str, np.ndarray]) -> None:
+        self.i0, self.dt, self.temp, self.target, self.floor = i0, dt_h, temp, target, floor
+        self.past, self.swe_past, self.p_obs = {}, {}, {}
+        self._cache: dict = {}
+        for k, p in p_obs.items():
+            if k not in temp:
+                continue
+            n = i0 + 1
+            self.p_obs[k] = np.nan_to_num(np.asarray(p[:n], float))
+            self.past[k], self.swe_past[k] = run(self.p_obs[k], temp[k][:n], target=target[k][:n], floor=floor[k][:n], dt_h=dt_h)
+
+    def apply(self, k: str, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Regen (mm/h) eines Laufs für Gebiet k -> (Zufluss, Wasseräquivalent). Ohne Temperatur für k unverändert."""
+        v = np.asarray(v, float)
+        if k not in self.past:
+            return v, np.zeros(len(v))
+        key = (k, len(v), hash(v.tobytes()))                      # dieselbe Regenreihe kommt je Lauf vielfach (je Zielpegel)
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit
+        res = self._apply(k, v)
+        if len(self._cache) < 4000:
+            self._cache[key] = res
+        return res
+
+    def _apply(self, k: str, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        n = self.i0 + 1
+        t = self.temp[k]
+        if len(v) > len(t):
+            t = np.concatenate([t, np.full(len(v) - len(t), np.nan)])
+        if len(v) >= n and np.array_equal(np.nan_to_num(v[:n]), self.p_obs[k]):
+            fut, swe = run(v[n:], t[n:len(v)], dt_h=self.dt, s0=float(self.swe_past[k][-1]))      # nach t0 ohne Messung: nur Modell
+            return np.concatenate([self.past[k], fut]), np.concatenate([self.swe_past[k], swe])
+        tg, fl = self.target[k], self.floor[k]                    # Lauf mit anderer Vergangenheit: ganz rechnen
+        m = min(len(v), len(tg))
+        tg2, fl2 = np.full(len(v), np.nan), np.full(len(v), np.nan)
+        tg2[:min(m, n)], fl2[:min(m, n)] = tg[:min(m, n)], fl[:min(m, n)]
+        return run(v, t[:len(v)], target=tg2, floor=fl2, dt_h=self.dt)
 
 
 def _both(h: pd.Series, key: str, **kw) -> tuple[np.ndarray, np.ndarray]:

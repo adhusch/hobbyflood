@@ -749,6 +749,7 @@ Platte: Rohdaten rund 2,2 MB je Lauf (rund 50 MB am Tag) und Seiten 1,3 MB je La
 | `icon_d2_JJJJMM.csv`, `icon_ruc_JJJJMM.csv` | Regenvorhersage je Modelllauf an den neun Stationspunkten, mm je Stunde |
 | `bodenfeuchte_JJJJMM.csv` | Bodenfeuchte je Teilgebiet, % nutzbare Feldkapazität (DWD), täglich |
 | `radar_stunde_JJJJMM.csv`, `radar_max_JJJJMM.csv` | Radarregen (DWD RADOLAN RW): Gebietsmittel je Teilgebiet und größte 1-km-Zelle, mm je Stunde (seit 27.12.2026) |
+| `schnee_tag_JJJJMM.csv` | Tagesmittel der Temperatur und Schneehöhe am Morgen, Schneifelforsthaus und Olsdorf (seit 30.12.2026) |
 | `stationen.csv` | Kennung, Name bzw. Lage, Art |
 
 Seit 27.12.2026 (abends) kommt `bodenfeuchte_JJJJMM.csv` dazu (Bodenfeuchte je Teilgebiet, % nutzbare Feldkapazität, täglich): `live.py fetch` legt die letzten 30 Tage als `bodenfeuchte.csv` in jeden Rohabruf, und `reihen.py` übernimmt zusätzlich die ganze Tabelle des Betriebs (`data/live/bodenfeuchte.csv`), also auch die Tage davor. Nicht enthalten sind die Ensembles, ICON-EU/global und die Nachbarschaftsläufe (je Lauf einige hunderttausend Werte). Die Ensembles bleiben vollständig in den Tagesarchiven der Rohabrufe; aus denen lässt sich das Zeitreihenarchiv auch neu aufbauen.
@@ -756,6 +757,25 @@ Seit 27.12.2026 (abends) kommt `bodenfeuchte_JJJJMM.csv` dazu (Bodenfeuchte je T
 Regeln: Meldet ein späterer Abruf für denselben Zeitpunkt einen anderen Wert, gilt der spätere. Ältere Tagesarchive werden nach und nach nachgefüllt (4 je Lauf, neueste zuerst); dabei bleibt stehen, was schon da ist. Beim ersten Lauf kommen die 500 Tage Stundenregen aus der DWD-Datei mit hinein. Download auf der Live-Seite: „Zeitreihenarchiv (CSV)“ bzw. `/download?stunden=0&was=reihen`; „alles“ enthält es ebenfalls. `python reihen.py liste` zeigt die Dateien.
 
 Geprüft am Rohdaten-Download vom 24.12.2026 (47 Abrufe und 39 Tagesarchive, 14.11. bis 24.12.): 34 s für alles auf dem Entwicklungsrechner, Spitze 360 MB beim Nachfüllen aller Archive in einem Zug. Ergebnis 9,9 MB CSV (als Zip 1,4 MB): Pegel lückenlos alle 15 min vom 09.11. bis 24.12. (4.341 Zeitpunkte), alle 3.848 Wasserstandswerte des letzten Abrufs stimmen überein, 300 ICON-D2-Läufe und 802 RUC-Läufe. Lücken bei den ICON-Läufen: 28.–29.11. und 30.11.–02.12. (keine Abrufe). Rund 5,5 MB je Monat. `test_reihen.py` prüft die Regeln an synthetischen Abrufen.
+
+## Schneedecke im Live-Betrieb (30.12.2026)
+
+Seit 30.12.2026 rechnet der Live-Betrieb mit einer Schneedecke je Teilgebiet (`snow.py`, `schnee_live.py`; abschalten mit `PRUEM_SCHNEE=0`). Anlass: für Anfang Januar 2027 sind Schnee und danach Regen angesagt. Ohne Schneedecke behandelt das Modell Schneefall wie Regen (zu frühe Anstiege) und kennt später das Schmelzwasser nicht.
+
+**Rechnung.** Aus dem Niederschlag wird der Zufluss zum Boden: Unter 0,5 °C fällt Schnee und bleibt im Speicher (mm Wasser), darüber Regen. Schmelze 3 mm je Grad und Tag, bei Regen mehr (Wärme des Regens). Gerechnet auf dem 15-min-Raster des Laufs je Teilgebiet auf dessen mittlerer Höhe (geschätzt: Prüm 2 560 m, Giesdorf 490 m, Echtershausen 480 m, Sinspelt 470 m, Seffern 420 m, Prümzurlay 340 m, Alsdorf 330 m). Der Zufluss ersetzt in `live.build_frames` den Niederschlag; alles Weitere (Vorregenindex, Kette) ist unverändert. Die Vergangenheit (gemessener Regen der letzten 40 Tage) wird einmal gerechnet, jede Regenvorhersage (ICON-D2, Ensemble, RUC, Nachbarschaft, Ausblick) setzt ab jetzt mit demselben Speicher fort.
+
+**Daten** (`schnee.json` im Rohabruf, wenige zehn kB je Lauf), Stationen Schneifelforsthaus (653 m) und Olsdorf (328 m), dazwischen linear in der Höhe:
+- Temperatur: DWD-10-Minuten-Werte von heute; davor die DWD-Tageswerte mit Tagesgang (wie in der Auswertung 2004–2022); wo beides fehlt (die Tageswerte kommen rund zwei Tage später) und für die Vorhersage ICON über Open-Meteo an den Stationspunkten.
+- Schneehöhe: Der gemessene Morgenwert am Schneifelforsthaus hebt den Speicher an (2 mm Wasser je cm) oder leert ihn. Das ist nötig, weil Regenmesser Schnee schlecht fangen (Januar 2021: Schneedecke von 11 auf 31 cm bei 10 mm gemessenem Niederschlag). Zwischen der letzten Messung und jetzt hebt die Schneehöhe aus ICON den Speicher an, leert ihn aber nicht. In der Vorhersage rechnet nur das Modell.
+
+**Was geprüft ist.**
+- Rückrechnung 2004–2022 mit dem unveränderten Modellsatz (nicht kreuzvalidiert, 23.12.2026): Winterscheitel mit Schnee davor 24 h vorher 0,55 → 0,65 (Median Modell / Messung), Oberläufe 0,40 → 0,58, ohne Schnee 0,60 → 0,57, keine Überschätzung über das 1,5-Fache.
+- Eine Neuanpassung des Modells mit Schnee hat geschadet (Sommer, Juli 2021; siehe TODO). Deshalb bleibt das Modell, wie es ohne Schnee angepasst wurde, und nur der Eingang ändert sich. Die Fehlerbänder kennen die Schneerechnung nicht.
+- Abruf und Rechnung am 30.12.2026 mit echten Daten durchgespielt: ohne Schnee ändert sich nichts (höchstens 0,1 cm), Laufzeit gleich (6 s auf dem Entwicklungsrechner).
+- Zwei Gedankenspiele auf denselben Daten (Temperatur bzw. Schneehöhe von Hand geändert, keine Messung): 6 Grad kälter → 14–20 mm Niederschlag bleiben liegen, Höchststand Prümzurlay 55 statt 103 cm; 25 cm Schnee am Schneifelforsthaus bei dem vorhergesagten Tauwetter → 19 mm Schmelze zusätzlich, Prümzurlay 192 statt 103 cm.
+- Nicht geprüft: ein echtes Schneeereignis im Betrieb. Im November und Dezember 2026 lag kein Schnee.
+
+**Schwächen.** Höhen der Teilgebiete geschätzt; Schneehöhe nur an einer Station und zwei Tage alt; Dichte fest; kein Kälteinhalt, kein Wiedergefrieren; bei Schneefall misst der Regenmesser zu wenig, bis die Schneehöhe nachzieht. Die Seite zeigt einen Hinweis, sobald Schnee liegt oder liegen bleiben soll, mit der Wassermenge und dem Zufluss der nächsten 48 h.
 
 ## Radarregen im Rohabruf (27.12.2026)
 

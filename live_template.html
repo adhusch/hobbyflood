@@ -129,6 +129,7 @@ svg text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 <section class="panel" aria-label="Pegel im Detail">
   <h2 id="dn"></h2>
   <p class="note" id="state" style="margin:0 0 4px"></p>
+  <p class="note" id="note-schnee" style="margin:0 0 4px" hidden></p>
   <div class="lage" id="lage"></div>
   <div class="tools"><span class="seg" id="seg-unit" role="radiogroup" aria-label="Einheit"></span>
     <label class="chk"><input type="checkbox" id="opt-runs"> einzelne Läufe</label>
@@ -501,9 +502,27 @@ function warnCheck() {                                   // Rückrechnung 2004�
   h += `<p class="note">So liest man die Tabelle: Im Live-Betrieb liegt die Vorwarnzeit zwischen den beiden Spalten, denn die Regenvorhersage (ICON-D2) ist besser als gar keine, aber nicht perfekt. Bei Regen, den ICON-D2 gut trifft, eher rechts, bei unterschätztem Regen oder falsch eingeschätzter Gebietsfeuchte (wie im November 2026) eher links. Nicht enthalten sind die Kurzfristkorrektur aus den kommunalen Pegeln und ICON-RUC (dafür gibt es keine Daten aus 2004–2022) und die Haltezeit von 12 h.</p>`;
   el.innerHTML = h;
 }
+/* Schneedecke: Hinweis, sobald Schnee liegt oder in 48 h liegen bleibt (meta.schnee aus snow.py / schnee_live.py) */
+function schneeText() {
+  const S = D.meta.schnee, el = $("#note-schnee");
+  if (!S || !S.gebiete) { el.hidden = true; return; }
+  const g = Object.values(S.gebiete), mx = k => Math.max(...g.map(x => x[k])), mn = k => Math.min(...g.map(x => x[k]));
+  const avg = k => g.reduce((a, x) => a + x[k], 0) / g.length;
+  if (mx("swe") < 1 && mx("swe_max48") < 1) { el.hidden = true; return; }
+  const rng = (a, b) => nf(a, 0) === nf(b, 0) ? nf(a, 0) : `${nf(a, 0)}–${nf(b, 0)}`;
+  const reg = avg("regen48"), zu = avg("zufluss48");
+  let t = `<b>Schneedecke:</b> jetzt ${rng(mn("swe"), mx("swe"))} mm Wasser je nach Teilgebiet`;
+  if (S.schneehoehe_cm) t += ` (Schneifelforsthaus ${nf(S.schneehoehe_cm.wert, 0)} cm am ${esc(S.schneehoehe_cm.tag.slice(8, 10) + "." + S.schneehoehe_cm.tag.slice(5, 7) + ".")})`;
+  t += `. Nächste 48 h (ICON-D2): ${nf(reg, 0)} mm Niederschlag`;
+  t += zu < reg - 1 ? `, davon erreichen ${nf(zu, 0)} mm den Boden, der Rest bleibt als Schnee liegen`
+     : zu > reg + 1 ? `, dazu ${nf(zu - reg, 0)} mm aus der Schneeschmelze: ${nf(zu, 0)} mm erreichen den Boden` : `, kein Schneefall und keine Schmelze erwartet`;
+  t += `. Die Schneerechnung ist neu und noch nicht an Hochwassern im Betrieb geprüft.`;
+  el.innerHTML = t; el.hidden = false;
+}
 function how() {
   const v = D.verif || {}, c = D.check || {}, a = v["0-3 h"], b = v["24-27 h"];
   $("#how").innerHTML = `<ul>
+    ${D.meta.schnee ? `<li><b>Schneedecke:</b> je Teilgebiet auf dessen mittlerer Höhe. Niederschlag fällt unter 0,5 °C als Schnee und bleibt liegen; Schmelze ${nf(D.meta.schnee.gradtag, 0)} mm je Grad und Tag, bei Regen mehr. Temperatur: DWD-Stationen Schneifelforsthaus und Olsdorf (Tageswerte bis ${esc(D.meta.schnee.tageswerte_bis || "–")}, heute 10-Minuten-Werte), sonst und für die Vorhersage ICON. Die gemessene Schneehöhe (Schneifelforsthaus${D.meta.schnee.schneehoehe_cm ? `, zuletzt ${nf(D.meta.schnee.schneehoehe_cm.wert, 0)} cm am ${esc(D.meta.schnee.schneehoehe_cm.tag)}` : ""}; kommt rund zwei Tage später) hebt die gerechnete Schneedecke an (${nf(D.meta.schnee.mm_je_cm, 0)} mm Wasser je cm), dazwischen die Schneehöhe aus ICON${D.meta.schnee.icon_schneehoehe_cm != null ? ` (jetzt ${nf(D.meta.schnee.icon_schneehoehe_cm, 0)} cm)` : ""}. Jetzt: ${Object.entries(D.meta.schnee.gebiete).map(([k, v]) => `${esc((D.res[k] && D.res[k].dn) || k)} ${nf(v.swe, 0)} mm`).join(", ")}. Das Modell selbst ist ohne Schnee angepasst; die Fehlerbänder kennen die Schneerechnung nicht.</li>` : ""}
     ${D.meta.bodenfeuchte ? `<li><b>Bodenfeuchte:</b> DWD (AMBAV, 0–60 cm unter Gras, Anteil der nutzbaren Feldkapazität, je Teilgebiet bis zum Oberlieger), Stand ${esc(D.meta.bodenfeuchte.stand)}${D.meta.bodenfeuchte.alt_tage > 1 ? ` (${D.meta.bodenfeuchte.alt_tage} Tage alt, fortgeschrieben)` : ""}: ${Object.entries(D.meta.bodenfeuchte.werte).map(([k, v]) => `${esc((D.res[k] && D.res[k].dn) || k)} ${v == null ? "–" : nf(v, 0) + " %"}`).join(", ")}. Unter etwa 90 % fließt deutlich weniger Regen ab; das Modell nutzt sie zusammen mit dem Grundabfluss als Maß der Gebietsfeuchte.</li>` : ""}
     <li><b>Daten:</b> Pegel der HVZ (letzte 5 Tage, 15 min, bis ${fdt(parse(D.meta.t0))}), Stundenregen von ${D.meta.stationen.length} DWD-Stationen (bis ${esc(Object.values(D.meta.stationen_letzte).sort()[0].slice(0, 16))} bzw. ${esc(Object.values(D.meta.stationen_letzte).sort().pop().slice(0, 16))}, danach ICON-D2), ICON-D2 und ICON-D2-EPS über Open-Meteo (ICON-D2-Lauf ${D.meta.icon.meta_d2 ? esc(D.meta.icon.meta_d2.slice(0, 16)) + " MEZ" : "–"}). Alle Zeiten MEZ.</li>
     <li><b>Modell:</b> dieselbe Kette wie in der Karte (Regen-Abfluss-Modelle der Oberläufe, Routing mit abflussabhängiger Wellengeschwindigkeit, Fehlerkorrektur, Umschalten Winter / Starkregen, seit 14.11.2026 ohne die Scheitel-Regel (sie hielt die Vorhersage nach ihrem Höchstwert fest, solange oben kein Scheitel gemessen war, und verschlechterte mit Regenvorhersage die Vorhersage bei 24 und 48 h), seit 15.11.2026 im Starkregen-Modellsatz mit einem kleinen neuronalen Netz, das den Abflussbeiwert aus Vorfeuchte und Regenverlauf anpasst (nur an den Starkregen-Hochwassern nachtrainiert; der Winter-Modellsatz rechnet ohne Netz), seit 13.11.2026 Sättigungsüberschuss bei großen Regenmengen und nichtlineare Speicher, die bei sehr großen Wellen schneller ablaufen, beides gemeinsam für alle Gebiete angepasst), Modellsatz aus allen Ereignissen 2004–2022. Neu: Regen nach jetzt aus der Vorhersage statt 0, für jeden der ${D.meta.members} Läufe.</li>
@@ -610,7 +629,7 @@ function kommunal() {                                     // kommunale Messstell
 }
 const detail0 = detail; detail = () => { detail0(); ausblick(); szenarioText(); regenschwellen(); };
 try { kommunal(); } catch (e) { console.error("kommunale Pegel:", e); $("#sec-kom").style.display = "none"; }   // Zusatzdaten dürfen die Seite nie stören
-szenarioInit(); theme(); cards(); detail(); how(); alter(); setInterval(alter, 300000);
+szenarioInit(); theme(); cards(); detail(); how(); schneeText(); alter(); setInterval(alter, 300000);
 if (location.protocol.startsWith("http")) setTimeout(() => location.reload(), 900000);   // im Container: alle 15 min den neuen Stand holen
 let rt = null; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(detail, 120); });
 </script>
