@@ -27,6 +27,8 @@ services:
       # Download der Rohdaten über die Live-Seite (deploy/server.py): mit Schlüssel nur für dich, oder ganz aus
       # DOWNLOAD_TOKEN: "langer-zufaelliger-text"   # Live-Seite dann mit live.html?token=… aufrufen
       # DOWNLOAD_AUS: "1"
+      # Schneedecke (snow.py, schnee_live.py): an; mit "0" rechnet der Betrieb ohne Schnee wie vor dem 30.12.2026
+      # PRUEM_SCHNEE: "0"
       TZ: Europe/Berlin
     volumes:
       - hobbyflood_live:/app/data/live       # Rohdaten jedes Abrufs

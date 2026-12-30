@@ -155,6 +155,11 @@ def fetch() -> Path:
         print("   Bodenfeuchte:", BFL.update())
     except Exception as e:                                        # noqa: BLE001
         print("   Bodenfeuchte übersprungen:", repr(e)[:150])
+    try:                                                          # Temperatur und Schneehöhe für die Schneedecke (schnee_live.py)
+        import schnee_live as SL
+        print("   " + SL.fetch(out))
+    except Exception as e:                                        # noqa: BLE001
+        print("   Schnee-Abruf übersprungen:", repr(e)[:150])
     try:                                                          # Radarregen (DWD RADOLAN RW): fehlende volle Stunden, Ausschnitt in den Rohabruf
         import radar_live as RDL
         print("   " + RDL.fetch(out, HERE / "data" / "live" / "radar_stand.json"))
@@ -474,6 +479,7 @@ def hourly_to_grid(h: pd.Series, grid: pd.DatetimeIndex) -> np.ndarray:
     return h.reindex(grid.ceil("1h")).to_numpy()
 
 
+SNOW = None                                                   # snow.Live des Laufs (build setzt sie; None = ohne Schneedecke)
 SM_LIVE: dict[str, np.ndarray] | None = None                 # Bodenfeuchte je Regengebiet auf dem Raster des Laufs (build setzt sie)
 SM_LIVE_FILE = HERE / "data" / "live" / "bodenfeuchte.csv"    # im Betrieb abgerufene Tageswerte (bodenfeuchte_live.py), ergänzt die Tabelle im Image
 
@@ -498,6 +504,8 @@ def build_frames(p: dict[str, np.ndarray], Qn: dict[str, np.ndarray]) -> dict[st
     dem gemessenen Abfluss (Qn: Pegelname -> Reihe auf demselben Raster)."""
     out = {}
     for k, v in p.items():
+        if SNOW is not None:                                      # Schneedecke: Zufluss zum Boden (Regen + Schmelze) statt Niederschlag
+            v = SNOW.apply(k, v)[0]
         out[k] = dict(p=v, api=RN.api_series(v, DT, RN.TAU_API_H), api_s=RN.api_series(v, DT, RN.TAU_API_S_H))
     sm = {k: v[:len(next(iter(p.values())))] for k, v in SM_LIVE.items()} if SM_LIVE else None   # alle Raster beginnen gleich (HISTORY_D)
     return C.add_wetness(out, Qn, sm=sm)
@@ -846,6 +854,18 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
         filled[sid] = s
     w_live = {k: {s: v for s, v in a["weights"].items() if s in live_ids} for k, a in info.items()}
     p_obs = {k: hourly_to_grid(RN.areal_series(filled, w_live[k]), grid) for k in C.RAINK}
+    # Schneedecke je Teilgebiet: Vergangenheit einmal rechnen, jede Regenvorhersage setzt ab t0 fort (snow.Live, schnee_live.py)
+    global SNOW
+    SNOW, sn_prep = None, None
+    try:
+        import schnee_live as SL
+        import snow as SNM
+        sn_prep = SL.prepare(raw, grid_long, t0, list(C.RAINK))
+        if sn_prep:
+            SNOW = SNM.Live(i0, DT, sn_prep["temp"], sn_prep["target"], sn_prep["floor"], p_obs)
+    except Exception as e:                                         # noqa: BLE001  ohne Schneedecke weiterrechnen
+        print("   Schneedecke entfällt:", repr(e)[:150])
+        SNOW = None
     fut = grid > t0
 
     def areal_fc(series_by_station: dict[str, pd.Series], k: str) -> np.ndarray:
@@ -1040,7 +1060,23 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
     except Exception as e:                                         # noqa: BLE001  Ausblick ist Zusatz: scheitert er, bleibt die 48-h-Seite
         print("   Ausblick entfällt:", repr(e))
         aus = None
-    meta = dict(bodenfeuchte=sm_info, celer=cel, niveau={C.DN[k]: v for k, v in niveau.items()}, t0=str(t0), grid0=str(grid[i0 - 72 * 4]), abruf=json.loads((raw / "abruf.json").read_text(encoding="utf-8")) if (raw / "abruf.json").exists() else {},
+    schnee = None
+    if SNOW is not None:
+        try:
+            h48 = slice(i0 + 1, i0 + 1 + 48 * 4)
+            geb = {}
+            for k in C.RAINK:
+                if k not in SNOW.past:
+                    continue
+                pr = np.nan_to_num(p_runs["ICON-D2"][k])
+                eff, swe = SNOW.apply(k, pr)
+                geb[k] = dict(swe=round(float(swe[i0]), 1), swe_max48=round(float(swe[h48].max()), 1), swe_48=round(float(swe[h48][-1]), 1),
+                              regen48=round(float(pr[h48].sum() * DT), 1), zufluss48=round(float(np.nan_to_num(eff[h48]).sum() * DT), 1))
+            schnee = dict(**sn_prep["info"], gebiete=geb, mm_je_cm=SNM.RHO, gradtag=SNM.DDF)
+            print("   Schneedecke (mm Wasser, jetzt / höchstens in 48 h): " + ", ".join(f"{k} {v['swe']:g}/{v['swe_max48']:g}" for k, v in geb.items()))
+        except Exception as e:                                     # noqa: BLE001
+            print("   Schneedecke: Angaben für die Seite entfallen:", repr(e)[:120])
+    meta = dict(bodenfeuchte=sm_info, schnee=schnee, celer=cel, niveau={C.DN[k]: v for k, v in niveau.items()}, t0=str(t0), grid0=str(grid[i0 - 72 * 4]), abruf=json.loads((raw / "abruf.json").read_text(encoding="utf-8")) if (raw / "abruf.json").exists() else {},
                 stationen_letzte=dict((k, str(v)) for k, v in t_obs_end.items()), stationen=live_ids, icon=icon["meta"], members=len(p_runs),
                 gauges_last={C.DN[k]: str(hv[k]["Q"].dropna().index.max()) for k in NUM}, faktoren={k: v["faktor"] for k, v in fac.items()})
     data = dict(kommunal=read_kommunal(raw, t0), meta=meta, res=res, ausblick=aus, sim=sim_data(Qn, p_runs["ICON-D2"], i0, U["offset"]), lev=UN.LEV.tolist(), kennwerte=K, rating={g: dict(q=c["q"], w=c["w"]) for g, c in rc.items()},
