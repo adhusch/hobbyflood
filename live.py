@@ -218,6 +218,11 @@ def fetch() -> Path:
             continue
         if isinstance(j, list) and len(j) == len(st) and sum(k.startswith("precipitation_member") for k in j[0].get("hourly", {})) >= 10:
             data["icon_eps7"], data["icon_eps7_modell"] = j, mid
+            try:                                                  # Temperatur derselben Läufe für die Schneerechnung im Ausblick
+                import schnee_live as SL
+                print("   " + SL.fetch_eps7(out, mid))
+            except Exception as e:                                # noqa: BLE001
+                print("   Temperatur 7 Tage übersprungen:", repr(e)[:150])
             break
     print("   ICON-Ensemble 7 Tage:", data.get("icon_eps7_modell", "nicht verfügbar"))
     # Nachbarschaft: ICON-D2 an um NB_KM versetzten Punkten (Gewitterzellen liegen in der Vorhersage oft richtig, aber um einige zehn km versetzt);
@@ -475,9 +480,9 @@ def area_info() -> dict:
     return {k: dict(area_km2=area, centroid=ctr, weights=RN.idw_weights(xy, ctr)) for k, (area, ctr) in defs.items()}
 
 
-def eps_name(m: str) -> str:
+def eps_name(m: str, prefix: str = "EPS") -> str:
     """Spaltenname des Ensemble-Niederschlags -> Name des Laufs (wie schnee_live._run_temps)."""
-    return "EPS " + ("Kontrolle" if m == "precipitation" else m.replace("precipitation_member", ""))
+    return f"{prefix} " + ("Kontrolle" if m == "precipitation" else m.replace("precipitation_member", ""))
 
 
 def hourly_to_grid(h: pd.Series, grid: pd.DatetimeIndex) -> np.ndarray:
@@ -680,7 +685,12 @@ def _outlook_band(m7, out, raw_det, icon, band48, obs_filled, w_live, hours, tH,
     Ensembleläufe an Streuung über ihren Stand bei 48 h hinaus aufbauen: u(t) = sqrt(u48² t/48 + max(0, a(t)² - a48²)), a = 90-%-Quantil der Abweichung der Läufe von ihrem Median (Abweichung je Lauf
     gegen die Rohrechnung der Linie). Unten ebenso mit 10 %, die Spannweite (nur Regenstreuung wie in der Hauptgrafik, kann schmaler sein als das Band) mit dem höchsten und niedrigsten Lauf. Erste Fassung (18.11.2026,
     verworfen): Läufe mit den Fehlerquantilen bei 48 h gemischt; das sprang bei 48 h (anderes Ensemble, andere Korrektur als die Linie), und die
-    Linie lag teils außerhalb."""
+    Linie lag teils außerhalb.
+
+    Mit Schnee (SNOW, seit 01.01.2027): Jeder Lauf rechnet mit seiner eigenen Temperatur, dazu in den Temperaturvarianten VAR_K. Eine einzelne Linie
+    taugt dann nicht als Mitte, denn ob es am sechsten Tag taut, ist von Lauf zu Lauf verschieden: Nach 48 h liegt das Band deshalb um den Median der
+    Läufe (Linie plus Median der Abweichungen; der Unterschied bei 48 h klingt mit 24 h Halbwertszeit ab, damit das Band dort stetig bleibt).
+    Ändern die Varianten nirgends den Zufluss, rechnet alles wie ohne Schnee."""
     e7 = icon.get("eps7")
     if not e7 or not band48 or U is None:
         return None
@@ -690,7 +700,11 @@ def _outlook_band(m7, out, raw_det, icon, band48, obs_filled, w_live, hours, tH,
         print(f"   Ensemble 7 Tage reicht nur {reach:.0f} h, kein Band")
         return None
     members = list(e0.columns)
-    sims = {k: [] for k in out}
+    sims = {k: [] for k in out}                                                   # je Pegel [(Lauf, Zahl der Varianten mit diesem Zufluss)]
+    if SNOW is not None:
+        import schnee_live as SL
+        wet_k = C.add_wetness({k: {} for k in C.RAINK}, Qn, sm={k: v[:len(grid)] for k, v in SM_LIVE.items()} if SM_LIVE else None)
+    mehrere = False                                                              # Temperaturvarianten ändern irgendwo den Zufluss
     t_run = time.time()
     for mem in members:
         st_m = {}
@@ -701,16 +715,29 @@ def _outlook_band(m7, out, raw_det, icon, band48, obs_filled, w_live, hours, tH,
             sm[hours <= tH] = obs_filled[sid].reindex(hours)[hours <= tH]
             st_m[sid] = sm.fillna(0.0)
         p = {k: np.nan_to_num(hourly_to_grid(RN.areal_series(st_m, w_live[k]), grid)) for k in C.RAINK}
-        fr = build_frames(p, Qn)
-        for target in out:
-            sims[target].append(np.maximum(C.forecast(m7, target, Qn, fr, np.array([i0]), "kette_vorhersage")[target][0][C.A + 1:], 0))
+        if SNOW is None:
+            var = [(build_frames(p, Qn), 1)]
+        else:
+            grp = {}
+            for dk in SL.VAR_K:
+                x = {k: SNOW.inflow(k, p[k], eps_name(mem, "EPS7"), dk) for k in C.RAINK}
+                grp.setdefault(tuple(hashlib.sha1(np.ascontiguousarray(x[k]).tobytes()).digest() for k in C.RAINK), [x, 0])[1] += 1
+            mehrere |= len(grp) > 1
+            var = [({k: dict(dict(p=x[k], api=RN.api_series(x[k], DT, RN.TAU_API_H), api_s=RN.api_series(x[k], DT, RN.TAU_API_S_H)), **wet_k[k])
+                     for k in C.RAINK}, c) for x, c in grp.values()]
+        for fr, c in var:
+            for target in out:
+                sims[target].append((np.maximum(C.forecast(m7, target, Qn, fr, np.array([i0]), "kette_vorhersage")[target][0][C.A + 1:], 0), c))
+    for target in out:
+        sims[target] = [r_ for r_, c in sims[target] for _ in range(c if mehrere else 1)]
     for target in out:
         dn, d = C.DN[target], U["offset"][target]
         line = np.asarray(out[target]["q"], float)                                   # Linie, stündlich 1..168 h
         n = len(line)
         L = np.log(line + d)
         dev = np.stack([np.log(r_ + d) - np.log(raw_det[target] + d) for r_ in sims[target]])[:, 3::4][:, :n]   # [Läufe, Stunden]
-        dev = dev - np.median(dev, axis=0)
+        med = np.median(dev, axis=0)
+        dev = dev - med
         a_hi, a_lo = np.quantile(dev, 0.9, axis=0), -np.quantile(dev, 0.1, axis=0)
         e_hi, e_lo = dev.max(0), -dev.min(0)
         b = np.asarray(band48[target]["band_q"], float)                              # [Stufen, 192]: Band der Hauptgrafik
@@ -719,6 +746,12 @@ def _outlook_band(m7, out, raw_det, icon, band48, obs_filled, w_live, hours, tH,
         pos = lambda x: max(float(x), 0.0)                                           # noqa: E731
         u48, l48 = pos(np.log(b[9, -1] + d) - L[j48]), pos(L[j48] - np.log(b[1, -1] + d))
         eu48, el48 = pos(np.log(runs48.max(0)[-1] + d) - L[j48]), pos(L[j48] - np.log(runs48.min(0)[-1] + d))   # nur Regenstreuung, wie oben
+        lw = np.asarray(out[target]["w"], float)                                    # Linie in cm genau wie angezeigt
+        if mehrere:                                                                 # Mitte des Bands nach 48 h: Median der Läufe statt der einen Linie
+            nach = np.arange(n) - j48
+            L = L + np.where(nach > 0, med - med[j48] * 0.5 ** (np.maximum(nach, 0) / 24.0), 0.0)
+            line = np.where(nach > 0, np.maximum(np.exp(L) - d, 0.0), line)
+            lw = np.where(nach > 0, np.asarray(RT.w_of_q(rc[dn], line), float), lw)
         tl = np.maximum((np.arange(n) + 1) / (j48 + 1), 1.0)                         # Vorlauf / 48 h, ab 48 h
         grow = lambda w48, a: np.sqrt(w48 ** 2 * tl + np.maximum(a ** 2 - a[j48] ** 2, 0.0))   # noqa: E731  Modellfehler wächst wie sqrt(Vorlauf)
         u, l = grow(u48, a_hi), grow(l48, a_lo)
@@ -766,15 +799,17 @@ def _outlook_band(m7, out, raw_det, icon, band48, obs_filled, w_live, hours, tH,
 
         lo_q, hi_q = smooth(line, *widen(line, lo, hi, elo))
         elo_q, ehi_q = smooth(line, elo, ehi)
-        lw = np.asarray(out[target]["w"], float)                                    # Linie in cm genau wie angezeigt
         elo_w0, ehi_w0 = np.asarray(RT.w_of_q(rcv, elo), float), np.asarray(RT.w_of_q(rcv, ehi), float)
         lo_w, hi_w = smooth(lw, *widen(lw, np.asarray(RT.w_of_q(rcv, lo), float), np.asarray(RT.w_of_q(rcv, hi), float), elo_w0))
         elo_w, ehi_w = smooth(lw, elo_w0, ehi_w0)
         rd = lambda v, k: [round(float(x), k) for x in v]                           # noqa: E731
         out[target]["band"] = dict(q=dict(lo=rd(lo_q, 3), hi=rd(hi_q, 3), elo=rd(elo_q, 3), ehi=rd(ehi_q, 3)),
                                    w=dict(lo=rd(lo_w, 1), hi=rd(hi_w, 1), elo=rd(elo_w, 1), ehi=rd(ehi_w, 1)))
-    print(f"   Band im Ausblick: {len(members)} Läufe, {time.time() - t_run:.0f} s")
-    return dict(laeufe=len(members), modell=icon.get("eps7_modell"), reicht_h=round(float(reach), 0))
+    n_sim = len(next(iter(sims.values())))
+    print(f"   Band im Ausblick: {len(members)} Läufe, {n_sim} Rechnungen, {time.time() - t_run:.0f} s")
+    return dict(laeufe=len(members), modell=icon.get("eps7_modell"), reicht_h=round(float(reach), 0),
+                varianten=len(SL.VAR_K) if mehrere else None,
+                temperatur_je_lauf=bool(mehrere and all(eps_name(m, "EPS7") in SNOW.temp_run for m in members)))
 
 
 def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
@@ -872,7 +907,9 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
     try:
         import schnee_live as SL
         import snow as SNM
-        sn_prep = SL.prepare(raw, grid_long, t0, list(C.RAINK), runs=[eps_name(m) for m in members])
+        sn_prep = SL.prepare(raw, grid_long, t0, list(C.RAINK), runs=[eps_name(m) for m in members],
+                             runs7=[eps_name(m, "EPS7") for m in next(iter(icon["eps7"].values())).columns] if icon.get("eps7") else None,
+                             model7=icon.get("eps7_modell"))
         if sn_prep:
             SNOW = SNM.Live(i0, DT, sn_prep["temp"], sn_prep["target"], sn_prep["floor"], p_obs, temp_run=sn_prep["temp_run"])
             print(f"   Temperatur je Lauf: {sn_prep['info']['temperatur_laeufe']['quelle']}")

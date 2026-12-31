@@ -14,6 +14,7 @@ Aufbereitung (prepare) auf dem 15-min-Raster des Laufs, je Teilgebiet auf dessen
     (Schneefall aus der Regenvorhersage und der ICON-Temperatur, Schmelze nach Grad-Tag).
   - Temperatur je Ensemble-Lauf (temp_run, gilt nur nach t0): Mit einer gemeinsamen Temperatur wären sich alle Läufe über Schnee oder Regen einig und
     das Band fiele gerade an der Schneefallgrenze zusammen. Fehlt der Abruf, gilt die gemeinsame Temperatur.
+  - Für den 7-Tage-Ausblick dasselbe mit dem Ensemble, aus dem dort der Niederschlag kommt (fetch_eps7, Läufe "EPS7 ...").
   - Temperaturvarianten (VAR_K, gerechnet in live.build): jeder Lauf zusätzlich mit verschobener Temperatur, für die Unsicherheit der
     Schneerechnung selbst (geschätzte Höhen der Teilgebiete, feste Schwelle Schnee/Regen). 150 m Höhe sind rund 1 Grad. Geschätzt, nicht angepasst.
 
@@ -63,6 +64,25 @@ def _num(s: str) -> float | None:
     return None if v <= -999 else v
 
 
+def _eps_temp(model: str, days: int) -> dict:
+    """Temperatur je Ensemble-Lauf an den beiden Stationspunkten auf Stationshöhe: Station -> hourly."""
+    ids = list(POINTS)
+    q = ("https://ensemble-api.open-meteo.com/v1/ensemble?latitude=" + ",".join(str(POINTS[s][0]) for s in ids) + "&longitude="
+         + ",".join(str(POINTS[s][1]) for s in ids) + "&elevation=" + ",".join(str(POINTS[s][2]) for s in ids)
+         + f"&hourly=temperature_2m&models={model}&past_days=0&forecast_days={days}&timezone=GMT")
+    j = json.loads(_get(q))
+    return {sid: x["hourly"] for sid, x in zip(ids, j if isinstance(j, list) else [j])}
+
+
+def fetch_eps7(out: Path, model: str) -> str:
+    """Ergänzt out/schnee.json um die Temperatur je Lauf des 7-Tage-Ensembles (model: Kennung, die auch den Niederschlag geliefert hat)."""
+    f = out / "schnee.json"
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    doc["eps7"] = dict(modell=model, stationen=_eps_temp(model, 8))
+    f.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
+    return f"Temperatur 7 Tage: {len(doc['eps7']['stationen'])} von 2"
+
+
 def fetch(out: Path) -> str:
     """Schreibt out/schnee.json. Jede Quelle für sich; was fehlt, fehlt (prepare kommt damit zurecht)."""
     doc: dict = dict(abgerufen_utc=datetime.now(timezone.utc).isoformat(), kl={}, tu={}, icon={})
@@ -92,12 +112,7 @@ def fetch(out: Path) -> str:
     except Exception as e:                                    # noqa: BLE001
         notes.append(f"ICON: {type(e).__name__}")
     try:
-        ids = list(POINTS)
-        q = ("https://ensemble-api.open-meteo.com/v1/ensemble?latitude=" + ",".join(str(POINTS[s][0]) for s in ids) + "&longitude="
-             + ",".join(str(POINTS[s][1]) for s in ids) + "&elevation=" + ",".join(str(POINTS[s][2]) for s in ids)
-             + "&hourly=temperature_2m&models=icon_d2_eps&past_days=0&forecast_days=3&timezone=GMT")
-        j = json.loads(_get(q))
-        doc["eps"] = {sid: x["hourly"] for sid, x in zip(ids, j if isinstance(j, list) else [j])}
+        doc["eps"] = _eps_temp("icon_d2_eps", 3)
     except Exception as e:                                    # noqa: BLE001
         doc["eps"] = {}
         notes.append(f"Ensemble-Temperatur: {type(e).__name__}")
@@ -136,35 +151,33 @@ def _station_series(doc: dict, sid: str, hrs: pd.DatetimeIndex) -> tuple[np.ndar
     return t.to_numpy(), sh_obs, sh_icon, last_kl
 
 
-def _run_temps(doc: dict, runs: list[str], base: dict[str, np.ndarray], hrs: pd.DatetimeIndex, pos: np.ndarray, i0: int) -> tuple[dict, str]:
-    """Temperatur je Ensemble-Lauf und Gebiet auf dem Raster, dazu die Herkunft ("ICON-D2-EPS" oder "gemeinsam").
-    runs: Namen wie in live.build ("EPS Kontrolle", "EPS 01", ...); Läufe ohne eigene Temperatur fehlen im Ergebnis (dann gilt die gemeinsame)."""
-    eps, out = doc.get("eps") or {}, {}
-    st = {}
+def _run_temps(eps: dict, prefix: str, runs: list[str], base: dict[str, np.ndarray], hrs: pd.DatetimeIndex, pos: np.ndarray, i0: int) -> tuple[dict, bool]:
+    """Temperatur je Ensemble-Lauf und Gebiet auf dem Raster, dazu ob alle Läufe eine haben.
+    eps: Station -> hourly wie von Open-Meteo; prefix: "EPS" oder "EPS7"; runs: Namen wie in live.build ("EPS Kontrolle", "EPS 01", ...); Läufe ohne eigene Temperatur fehlen im Ergebnis (dann gilt die gemeinsame)."""
+    out, st = {}, {}
     for sid, h in eps.items():
         try:
             ti = pd.to_datetime(h["time"]) + MEZ
-            st[sid] = {("EPS Kontrolle" if c == "temperature_2m" else "EPS " + c.replace("temperature_2m_member", "")):
+            st[sid] = {f"{prefix} " + ("Kontrolle" if c == "temperature_2m" else c.replace("temperature_2m_member", "")):
                        pd.Series(pd.to_numeric(pd.Series(v), errors="coerce").to_numpy(), index=ti).reindex(hrs).to_numpy()
                        for c, v in h.items() if c.startswith("temperature_2m")}
         except Exception:                                     # noqa: BLE001
             continue
     nan = np.full(len(hrs), np.nan)
-    source = "ICON-D2-EPS"
     for name in runs:
         hi, lo = st.get(SN.HI[0], {}).get(name, nan), st.get(SN.LO[0], {}).get(name, nan)
         own = {k: SN.area_value(SN.ELEV[k], hi, lo)[pos] for k in base}
         # brauchbar nur, wenn der Lauf mindestens den nächsten Tag abdeckt; danach füllt snow.Live mit der gemeinsamen Temperatur auf
         if all(np.isfinite(v[i0 + 1:i0 + 1 + 24 * 4]).all() for v in own.values()):
             out[name] = own
-        else:
-            source = "gemeinsam"
-    return out, source
+    return out, len(out) == len(runs)
 
 
-def prepare(raw: Path, grid: pd.DatetimeIndex, t0: pd.Timestamp, areas: list[str], runs: list[str] | None = None) -> dict | None:
+def prepare(raw: Path, grid: pd.DatetimeIndex, t0: pd.Timestamp, areas: list[str], runs: list[str] | None = None,
+            runs7: list[str] | None = None, model7: str | None = None) -> dict | None:
     """Temperatur und Schneehöhen-Ziele je Teilgebiet auf dem Raster grid (MEZ). None, wenn abgeschaltet oder keine Temperatur da ist.
-    runs: Namen der Ensemble-Läufe, für die eine eigene Temperatur aufbereitet wird (temp_run)."""
+    runs: Namen der Ensemble-Läufe, für die eine eigene Temperatur aufbereitet wird (temp_run); runs7, model7: ebenso
+    für den 7-Tage-Ausblick, nur wenn die Temperatur aus demselben Ensemble stammt wie der Niederschlag."""
     f = raw / "schnee.json"
     if not ON or not f.exists():
         return None
@@ -206,8 +219,13 @@ def prepare(raw: Path, grid: pd.DatetimeIndex, t0: pd.Timestamp, areas: list[str
                 temperatur_gemessen=tu_ok)
     temp_run = {}
     if runs:
-        temp_run, src = _run_temps(doc, runs, temp, hrs, pos, i0)
-        info["temperatur_laeufe"] = dict(quelle=src, laeufe=len(temp_run))
+        temp_run, ok = _run_temps(doc.get("eps") or {}, "EPS", runs, temp, hrs, pos, i0)
+        info["temperatur_laeufe"] = dict(quelle="ICON-D2-EPS" if ok else "gemeinsam", laeufe=len(temp_run))
+    e7 = doc.get("eps7") or {}
+    if runs7:
+        t7, ok = _run_temps(e7.get("stationen") or {}, "EPS7", runs7, temp, hrs, pos, i0) if e7.get("modell") == model7 else ({}, False)
+        temp_run.update(t7)
+        info["temperatur_laeufe7"] = dict(quelle=model7 if ok else "gemeinsam", laeufe=len(t7))
     return dict(temp=temp, target=target, floor=floor, info=info, temp_run=temp_run)
 
 
