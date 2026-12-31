@@ -45,6 +45,13 @@ def test_model() -> None:
     y, _ = M.apply("P2", p4, "EPS 01")
     assert np.allclose(y, snow.run(p4, mix, dt_h=0.25)[0]) and np.allclose(y[:1000], a4[:1000]), "Temperatur des Laufs nur nach t0"
     assert np.allclose(M.apply("P2", p4)[0], a4) and np.allclose(M.apply("P2", p4, "ICON-D2")[0], a4), "ohne eigene Temperatur die gemeinsame"
+    # Temperaturvariante: nach t0 verschoben, Vergangenheit gleich
+    for base, ref in (("EPS 01", mix), ("ICON-D2", t4)):
+        sh = M.shifted(base, 1.5)["P2"]
+        assert np.allclose(sh[:1000], t4[:1000]) and np.allclose(sh[1000:], ref[1000:] + 1.5), "Variante nur nach t0 verschoben"
+        M.temp_run["v"] = {"P2": sh}
+        M._cache.clear()
+        assert np.allclose(M.apply("P2", p4, "v")[0], snow.run(p4, sh, dt_h=0.25)[0]), "Variante rechnet mit verschobener Temperatur"
     tg = np.full(8, np.nan)
     tg[2], tg[5] = 30.0, 0.0
     fl = np.full(8, np.nan)
@@ -84,8 +91,8 @@ def test_prepare() -> None:
         names = ["EPS Kontrolle", "EPS 01", "EPS 02"]
         i0 = int(grid.get_loc(t0))
         Q = SL.prepare(raw, grid, t0, ["P2"], runs=names)
-        d = [Q["temp_run"][n]["P2"][i0 + 40] - Q["temp"]["P2"][i0 + 40] for n in names]
-        assert Q["info"]["temperatur_laeufe"]["quelle"] == "geschätzt" and np.allclose(d, [-SL.SPREAD_K, 0, SL.SPREAD_K]), "Ersatz: gestreute Temperatur"
+        assert Q["info"]["temperatur_laeufe"]["quelle"] == "gemeinsam" and Q["temp_run"] == {}, "ohne Ensemble-Temperatur die gemeinsame"
+        assert 0.0 in SL.VAR_K, "die Variante ohne Verschiebung ist der Lauf selbst"
         eps = dict(time=icon(0, 0)["time"], temperature_2m=[0.0] * len(hrs_utc), temperature_2m_member01=[2.0] * len(hrs_utc), temperature_2m_member02=[-2.0] * len(hrs_utc))
         (raw / "schnee.json").write_text(json.dumps(dict(doc, eps={"04508": eps, "01964": eps})))
         Q = SL.prepare(raw, grid, t0, ["P2"], runs=names)

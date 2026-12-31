@@ -25,6 +25,7 @@ Zeiten: intern MEZ ohne Sommerzeit (wie die LfU-Daten der Anpassung), Anzeige ME
 from __future__ import annotations
 
 import argparse
+import hashlib
 import base64
 import io
 import json
@@ -517,8 +518,13 @@ def build_frames(p: dict[str, np.ndarray], Qn: dict[str, np.ndarray], run: str |
     return C.add_wetness(out, Qn, sm=sm)
 
 
-def mixture(members: list[np.ndarray], tabs: list[np.ndarray], d: float, levels=UN.LEV) -> np.ndarray:
-    """Quantile der Mischung über die Läufe (gleich gewichtet): members je [H] Abfluss, tabs je [H, Stufen] Quantile des Restfehlers.
+def _wmean(x: np.ndarray, w: np.ndarray | None) -> np.ndarray:
+    """Mittel über die erste Achse, mit Gewichten w (Summe 1) oder ohne."""
+    return x.mean(0) if w is None else np.tensordot(w, x, axes=1)
+
+
+def mixture(members: list[np.ndarray], tabs: list[np.ndarray], d: float, levels=UN.LEV, w: np.ndarray | None = None) -> np.ndarray:
+    """Quantile der Mischung über die Läufe (gleich gewichtet, sonst Gewichte w): members je [H] Abfluss, tabs je [H, Stufen] Quantile des Restfehlers.
     Rückgabe [H, len(levels)] in m³/s; je Vorlauf Bisektion auf log(Q + d)."""
     M = np.stack([np.maximum(m, 0) for m in members])           # [Läufe, H]
     T = np.stack(tabs)                                          # [Läufe, H, Stufen]
@@ -527,33 +533,33 @@ def mixture(members: list[np.ndarray], tabs: list[np.ndarray], d: float, levels=
     out = np.empty((M.shape[1], len(levels)))
     for j, lev in enumerate(levels):
         a, b = lo.copy(), hi.copy()
-        for _ in range(40):
+        for _ in range(40 if w is None else 24):               # mit Varianten sind es fünfmal so viele Läufe; 24 Schritte sind auf 1e-6 genau
             mid = 0.5 * (a + b)
             x = mid[None, :] - np.log(M + d)                    # Fehler, der den Wert exp(mid) - d ergibt, je Lauf
-            F = UN.cdf_fast(x, T).mean(0)
+            F = _wmean(UN.cdf_fast(x, T), w)
             a = np.where(F < lev, mid, a)
             b = np.where(F >= lev, mid, b)
         out[:, j] = np.exp(0.5 * (a + b)) - d
     return np.maximum(out, 0)
 
 
-def exceed_mix(members: list[np.ndarray], tabs: list[np.ndarray], thr: float, d: float) -> np.ndarray:
+def exceed_mix(members: list[np.ndarray], tabs: list[np.ndarray], thr: float, d: float, w: np.ndarray | None = None) -> np.ndarray:
     """P(Schwelle bis zum Vorlauf erreicht) [H]: je Lauf laufendes Maximum (Rang über die Vorläufe gekoppelt), dann Mittel über die Läufe."""
     P = [UN.exceed_prob(np.maximum(m, 0)[None, :], t[None, :, :], thr, d)[0] for m, t in zip(members, tabs)]
-    return np.mean(P, axis=0)
+    return _wmean(np.asarray(P), w)
 
 
-def paths_max(members: list[np.ndarray], tabs: list[np.ndarray], d: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def paths_max(members: list[np.ndarray], tabs: list[np.ndarray], d: float, wm: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Gewichtete Pfade (Lauf x Quantilstufe, Rang über die Vorläufe gleich): Höchstwert und Zeitpunkt in 48 h je Pfad, Gewichte."""
     lev = UN.LEV
     edges = np.r_[0, (lev[1:] + lev[:-1]) / 2, 1]
     wl = np.diff(edges)
     mx, am, w = [], [], []
-    for m, t in zip(members, tabs):
+    for i, (m, t) in enumerate(zip(members, tabs)):
         traj = (np.maximum(m, 0)[:, None] + d) * np.exp(t) - d     # [H, Stufen]
         mx.append(traj.max(0))
         am.append(traj.argmax(0) + 1)
-        w.append(wl / len(members))
+        w.append(wl / len(members) if wm is None else wl * wm[i])
     return np.concatenate(mx), np.concatenate(am), np.concatenate(w)
 
 
@@ -708,7 +714,7 @@ def _outlook_band(m7, out, raw_det, icon, band48, obs_filled, w_live, hours, tH,
         a_hi, a_lo = np.quantile(dev, 0.9, axis=0), -np.quantile(dev, 0.1, axis=0)
         e_hi, e_lo = dev.max(0), -dev.min(0)
         b = np.asarray(band48[target]["band_q"], float)                              # [Stufen, 192]: Band der Hauptgrafik
-        runs48 = np.stack([np.asarray(v, float) for v in band48[target]["runs_q"].values()])
+        runs48 = np.stack([np.asarray(v, float) for v in (band48[target]["huelle"]["q"] if band48[target].get("huelle") else band48[target]["runs_q"].values())])
         j48 = H0 // 4 - 1                                                            # Stundenindex bei 48 h
         pos = lambda x: max(float(x), 0.0)                                           # noqa: E731
         u48, l48 = pos(np.log(b[9, -1] + d) - L[j48]), pos(L[j48] - np.log(b[1, -1] + d))
@@ -886,6 +892,29 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
     for name, pr in runs.items():
         p_runs[name] = {k: np.where(fut, np.nan_to_num(pr[k]), np.nan_to_num(p_obs[k])) for k in C.RAINK}
     p_none = {k: np.where(fut, 0.0, np.nan_to_num(p_obs[k])) for k in C.RAINK}
+    # Temperaturvarianten: jeder Lauf mit jeder Verschiebung aus VAR_K, alle gleich gewichtet. Nur, wenn sich dadurch irgendwo der Zufluss der
+    # nächsten 48 h ändert; sonst rechnet alles wie bisher mit den Läufen allein
+    base_of = {nm: nm for nm in p_runs}                           # Name des Laufs oder der Variante -> Lauf
+    if SNOW is not None:
+        for nm, pr in p_runs.items():
+            for dk in SL.VAR_K:
+                if dk != 0.0:
+                    SNOW.temp_run[f"{nm} {dk:+g} K"] = SNOW.shifted(nm, dk)
+                    base_of[f"{nm} {dk:+g} K"] = nm
+        summe = {v: {k: SNOW.apply(k, p_runs[b][k], v)[0][i0 + 1:].sum() * DT for k in SNOW.past} for v, b in base_of.items()}
+        if all(abs(summe[v][k] - summe[b][k]) < 0.1 for v, b in base_of.items() for k in SNOW.past):
+            base_of = {nm: nm for nm in p_runs}
+    varianten = [nm for nm, b in base_of.items() if nm != b]
+    # Gerechnet wird nur, was sich unterscheidet: Vergangenheit und Gebietsfeuchte sind für alle gleich, gleicher Zufluss eines Gebiets gibt dieselben
+    # Vorregenindizes (fr_cache), und Varianten mit gleichem Zufluss in der ganzen Kette eines Pegels zählen dort einmal mit entsprechendem Gewicht
+    wet_k = C.add_wetness({k: {} for k in C.RAINK}, Qn, sm={k: v[:n] for k, v in SM_LIVE.items()} if SM_LIVE else None)
+    fr_cache, fr_key = {}, {}
+    for v, b in base_of.items():
+        for k in C.RAINK:
+            x = SNOW.apply(k, p_runs[b][k], v)[0] if SNOW is not None else p_runs[b][k]
+            fr_key[v, k] = key = (k, hashlib.sha1(np.ascontiguousarray(x).tobytes()).digest())
+            if key not in fr_cache:
+                fr_cache[key] = dict(dict(p=x, api=RN.api_series(x, DT, RN.TAU_API_H), api_s=RN.api_series(x, DT, RN.TAU_API_S_H)), **wet_k[k])
     # ICON-RUC als zusätzlicher Lauf (nicht im Band und nicht in der Warnwahrscheinlichkeit): RUC-Regen, soweit er reicht, danach ICON-D2;
     # ohne Angleichfaktor, weil es für RUC keine Prüfung gegen die Stationen gibt
     p_ruc, ruc_end = None, None
@@ -923,16 +952,24 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
     UN._S.update(Qn=Qn, rain={k: sum(w * p_none[x] for w, x in zip(*_chain_weights(k, info))) for k in C.ORDER})
     for k in C.ORDER:
         feats[k] = UN.features_at(k, np.array([i0]))
-    res = {}
+    res, n_gerechnet = {}, 0
     T_v, T_r = U["vorhersage"]["alle"], U["regen"]["alle"]
     for target in C.ORDER:
         dn = C.DN[target]
         d = U["offset"][target]
         st = int(UN.state_class(feats[target], target)[0])
         out = {}
-        for name, pr in p_runs.items():
-            S = C.forecast(models, target, Qn, build_frames(pr, Qn, run=name), np.array([i0]), "kette_vorhersage")
+        ks, rep, cnt = [k for k in C.chain(target) if k in C.RAINK], {}, {}
+        for name, b in base_of.items():                            # die Läufe selbst stehen zuerst in base_of, sind also immer der Vertreter
+            g = (b,) + tuple(fr_key[name, k] for k in ks)
+            if g in rep:
+                cnt[rep[g]] += 1
+                continue
+            rep[g], cnt[name] = name, 1
+            S = C.forecast(models, target, Qn, {k: fr_cache[fr_key[name, k]] for k in C.RAINK}, np.array([i0]), "kette_vorhersage")
             out[name] = S[target][0]
+        wm = np.array([cnt[nm] for nm in out], float) / len(base_of) if varianten else None
+        n_gerechnet += len(out)
         S0 = C.forecast(models, target, Qn, build_frames(p_none, Qn), np.array([i0]), "kette_regen")[target][0]
         A, H = C.A, C.H
         mem = [out[nm][A + 1:] for nm in out]
@@ -962,18 +999,18 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
         lev_of = lambda s: int(np.digitize(max(s[A], np.max(s[A + 1:])) / U["mq"][target], UN.LEVEL_EDGES)) * 2 + wet   # noqa: E731
         # Starkregenlage je Lauf (Regen 24 h vor bis 24 h nach der Ausgabezeit, Vorhersage des Laufs): dann die Starkregentabelle
         cw = _chain_weights(target, info)
-        heavy_run = {nm: bool(UN.heavy_flags(sum(w * p_runs[nm][x] for w, x in zip(*cw)), np.array([i0]))[1][0]) for nm in out}
+        heavy_run = {nm: bool(UN.heavy_flags(sum(w * p_runs[nm][x] for w, x in zip(*cw)), np.array([i0]))[1][0]) for nm in p_runs}
         heavy0 = bool(feats[target]["hp"][0])
-        tabs = [_interp(T_v[target]["q"][st * UN.NSUB + lev_of(out[nm]) + UN.NB * heavy_run[nm]]) for nm in out]
-        band = mixture(mem, tabs, d)
+        tabs = [_interp(T_v[target]["q"][st * UN.NSUB + lev_of(out[nm]) + UN.NB * heavy_run[base_of[nm]]]) for nm in out]
+        band = mixture(mem, tabs, d, w=wm)
         if mem0 is not None:                                       # angehoben: untere Bandhälfte nicht über dem Band ohne Anhebung (unsichere Zusatzinformation)
             nlo = band.shape[1] // 2
-            band[:, :nlo] = np.minimum(band[:, :nlo], mixture(mem0, tabs, d)[:, :nlo])
+            band[:, :nlo] = np.minimum(band[:, :nlo], mixture(mem0, tabs, d, w=wm)[:, :nlo])
         # Läufe nach der Fehlerstatistik bereinigt (Median des Restfehlers je Lauf und Vorlauf): gleicht die Drift des Modells bei Niedrigwasser aus
         corr = {nm: np.maximum((np.maximum(m, 0) + d) * np.exp(t[:, 5]) - d, 0) for nm, m, t in zip(out, mem, tabs)}
         tab0 = _interp(T_r[target]["q"][st * UN.NSUB + lev_of(S0) + UN.NB * heavy0])
         band0 = np.maximum((np.maximum(S0[A + 1:], 0)[:, None] + d) * np.exp(tab0) - d, 0)
-        mx, am, w = paths_max(mem, tabs, d)
+        mx, am, w = paths_max(mem, tabs, d, wm)
         q0 = float(Qn[dn][i0])
         thr = []
         rcv = rc[dn]
@@ -984,7 +1021,7 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
             if q0 >= qv:
                 thr.append(dict(id=tid, name=tname, w=wv, q=qv, now=True))
                 continue
-            P = exceed_mix(mem, tabs, qv, d)
+            P = exceed_mix(mem, tabs, qv, d, wm)
             P0 = UN.exceed_prob(np.maximum(S0[A + 1:], 0)[None, :], tab0[None], qv, d)[0]
             first = lambda P, lv: next((int(l + 1) for l in range(H) if round(P[l] * 20) / 20 >= lv), None)   # noqa: E731
             thr.append(dict(id=tid, name=tname, w=wv, q=qv, now=False, p=[round(float(P[l - 1]), 3) for l in (24, 48, 96, 192)],
@@ -1023,6 +1060,11 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
             ruc = dict(q=[round(float(x), 3) for x in cr], w=wq(cr), ende_h=ruc_end, modell=icon.get("ruc_modell"),
                        regen_mm=round(float(sum(w_ * p_ruc[x][i0 + 1:i0 + 1 + int(ruc_end * 4)].sum() for w_, x in zip(*cw)) * DT), 1),
                        regen_d2_mm=round(float(sum(w_ * p_runs["ICON-D2"][x][i0 + 1:i0 + 1 + int(ruc_end * 4)].sum() for w_, x in zip(*cw)) * DT), 1))
+        # Spannweite über alle Läufe und Temperaturvarianten; die Varianten selbst stehen nicht einzeln auf der Seite (Größe)
+        huelle = None
+        if varianten:
+            alle = np.stack(list(corr.values()))
+            huelle = dict(q=[[round(float(x), 3) for x in f(0)] for f in (alle.min, alle.max)], w=[wq(f(0)) for f in (alle.min, alle.max)])
         # Hauptlauf ohne Schneerechnung (aller Niederschlag als Regen, wie mit PRUEM_SCHNEE=0): nur zum Vergleich, nicht im Band und nicht in der
         # Warnwahrscheinlichkeit; nur wenn es an diesem Pegel mindestens 1 cm ausmacht
         ohne_schnee = None
@@ -1060,8 +1102,8 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
             obs_q=[None if not np.isfinite(x) else round(float(x), 3) for x in obs_hist], obs_w=[None if not np.isfinite(x) else v for x, v in zip(obs_hist, wq(np.nan_to_num(obs_hist)))],
             band_q=[[round(float(x), 3) for x in band[:, j]] for j in range(band.shape[1])], band_w=[wq(band[:, j]) for j in range(band.shape[1])],
             band0_q=[[round(float(x), 3) for x in band0[:, j]] for j in range(band0.shape[1])], band0_w=[wq(band0[:, j]) for j in range(band0.shape[1])],
-            runs_w={nm: wq(cor) for nm, cor in corr.items()}, runs_q={nm: [round(float(x), 3) for x in cor] for nm, cor in corr.items()},
-            runs_raw_q={nm: [round(float(x), 3) for x in out[nm][A + 1:]] for nm in out}, max48=dict(q=[round(float(x), 2) for x in mx_q], w=wq(mx_q), t_steps=[int(round(x)) for x in mx_t]),
+            runs_w={nm: wq(corr[nm]) for nm in p_runs}, runs_q={nm: [round(float(x), 3) for x in corr[nm]] for nm in p_runs},
+            runs_raw_q={nm: [round(float(x), 3) for x in out[nm][A + 1:]] for nm in p_runs}, huelle=huelle, max48=dict(q=[round(float(x), 2) for x in mx_q], w=wq(mx_q), t_steps=[int(round(x)) for x in mx_t]),
             up_open=bool(feats[target]["up_open"][0]), thresholds=thr, warn=warn,
             heavy=dict(runs=int(sum(heavy_run.values())), of=len(heavy_run), past=heavy0),
             ups=[dict(dn=C.DN[u], peak=_peak_info(Qn[C.DN[u]], i0)) for u in C.UPS.get(target, [])],
@@ -1069,6 +1111,8 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
         hvz = hv[target]
         if "W_pred" in hvz:
             res[target]["hvz"] = dict(time=hvz["W_pred_time"], **{p: [[str(t), float(v)] for t, v in s.items()] for p, s in hvz["W_pred"].items()})
+    if varianten:
+        print(f"   Temperaturvarianten: {len(base_of)} Rechnungen je Pegel, davon verschieden im Mittel {n_gerechnet / len(C.ORDER):.0f}")
     try:
         aus = outlook(models, hv, t0, filled, w_live, d2h, icon, info, {k: res[k]["runs_q"]["ICON-D2"] for k in res}, U["offset"], rc_all,
                       band48=res, U=U)
@@ -1088,16 +1132,17 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
                 geb[k] = dict(swe=round(float(swe[i0]), 1), swe_max48=round(float(swe[h48].max()), 1), swe_48=round(float(swe[h48][-1]), 1),
                               regen48=round(float(pr[h48].sum() * DT), 1), zufluss48=round(float(np.nan_to_num(eff[h48]).sum() * DT), 1))
             # Zufluss der nächsten 48 h je Lauf, Mittel der Teilgebiete: zeigt, wie einig sich die Läufe über Schnee oder Regen sind
-            zl = [float(np.mean([np.nan_to_num(SNOW.apply(k, np.nan_to_num(pr[k]), nm)[0][h48]).sum() * DT for k in geb])) for nm, pr in p_runs.items()]
+            zl = [float(np.mean([np.nan_to_num(SNOW.apply(k, np.nan_to_num(pr[k]), nm)[0][h48]).sum() * DT for k in geb])) for nm, pr in ((v, p_runs[b]) for v, b in base_of.items())]
             sn_prep["info"]["zufluss48_laeufe"] = [round(min(zl), 1), round(max(zl), 1)]
-            sm_ = [float(np.mean([SNOW.apply(k, np.nan_to_num(pr[k]), nm)[1][h48].max() for k in geb])) for nm, pr in p_runs.items()]
+            sm_ = [float(np.mean([SNOW.apply(k, np.nan_to_num(pr[k]), nm)[1][h48].max() for k in geb])) for nm, pr in ((v, p_runs[b]) for v, b in base_of.items())]
+            sn_prep["info"]["varianten_k"] = list(SL.VAR_K) if varianten else None
             sn_prep["info"]["schnee_laeufe"] = [sum(x >= 1.0 for x in sm_), len(sm_)]     # Läufe, in denen im Mittel mindestens 1 mm Wasser als Schnee liegt
             schnee = dict(**sn_prep["info"], gebiete=geb, mm_je_cm=SNM.RHO, gradtag=SNM.DDF)
             print("   Schneedecke (mm Wasser, jetzt / höchstens in 48 h): " + ", ".join(f"{k} {v['swe']:g}/{v['swe_max48']:g}" for k, v in geb.items()))
         except Exception as e:                                     # noqa: BLE001
             print("   Schneedecke: Angaben für die Seite entfallen:", repr(e)[:120])
     meta = dict(bodenfeuchte=sm_info, schnee=schnee, celer=cel, niveau={C.DN[k]: v for k, v in niveau.items()}, t0=str(t0), grid0=str(grid[i0 - 72 * 4]), abruf=json.loads((raw / "abruf.json").read_text(encoding="utf-8")) if (raw / "abruf.json").exists() else {},
-                stationen_letzte=dict((k, str(v)) for k, v in t_obs_end.items()), stationen=live_ids, icon=icon["meta"], members=len(p_runs),
+                stationen_letzte=dict((k, str(v)) for k, v in t_obs_end.items()), stationen=live_ids, icon=icon["meta"], members=len(p_runs), members_var=len(base_of),
                 gauges_last={C.DN[k]: str(hv[k]["Q"].dropna().index.max()) for k in NUM}, faktoren={k: v["faktor"] for k, v in fac.items()})
     data = dict(kommunal=read_kommunal(raw, t0), meta=meta, res=res, ausblick=aus, sim=sim_data(Qn, p_runs["ICON-D2"], i0, U["offset"]), lev=UN.LEV.tolist(), kennwerte=K, rating={g: dict(q=c["q"], w=c["w"]) for g, c in rc.items()},
                 verif=_verif_summary(), check=_check_summary(), warncheck=_warn_check())

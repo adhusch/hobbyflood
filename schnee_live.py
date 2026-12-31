@@ -13,8 +13,9 @@ Aufbereitung (prepare) auf dem 15-min-Raster des Laufs, je Teilgebiet auf dessen
   - ICON-Schneehöhe hebt ihn nur an, und nur zwischen der letzten Messung und jetzt. In der Vorhersage rechnet allein das Modell
     (Schneefall aus der Regenvorhersage und der ICON-Temperatur, Schmelze nach Grad-Tag).
   - Temperatur je Ensemble-Lauf (temp_run, gilt nur nach t0): Mit einer gemeinsamen Temperatur wären sich alle Läufe über Schnee oder Regen einig und
-    das Band fiele gerade an der Schneefallgrenze zusammen. Fehlt der Abruf, wird die gemeinsame Temperatur gleichmäßig um -SPREAD_K bis
-    +SPREAD_K verschoben (geschätzt, nicht aus dem Wettermodell).
+    das Band fiele gerade an der Schneefallgrenze zusammen. Fehlt der Abruf, gilt die gemeinsame Temperatur.
+  - Temperaturvarianten (VAR_K, gerechnet in live.build): jeder Lauf zusätzlich mit verschobener Temperatur, für die Unsicherheit der
+    Schneerechnung selbst (geschätzte Höhen der Teilgebiete, feste Schwelle Schnee/Regen). 150 m Höhe sind rund 1 Grad. Geschätzt, nicht angepasst.
 
 PRUEM_SCHNEE=0 schaltet die Schneedecke im Betrieb ab (dann rechnet live.py wie vor dem 30.12.2026).
 """
@@ -38,7 +39,7 @@ CDC = "https://opendata.dwd.de/climate_environment/CDC/observations_germany/clim
 POINTS = {"04508": (50.2968, 6.4194, 653.0), "01964": (49.9445, 6.3821, 328.0)}
 MEZ = pd.Timedelta(hours=1)
 KL_DAYS = 60
-SPREAD_K = 1.0                                                # Streuung der Temperatur über die Läufe, wenn die Ensemble-Temperatur fehlt (geschätzt)
+VAR_K = (-1.5, -0.75, 0.0, 0.75, 1.5)                          # Temperaturvarianten je Lauf in Grad, gleich gewichtet; 0 muss dabei sein
 
 
 def _get(url: str, timeout: float = 40.0) -> bytes:
@@ -136,8 +137,8 @@ def _station_series(doc: dict, sid: str, hrs: pd.DatetimeIndex) -> tuple[np.ndar
 
 
 def _run_temps(doc: dict, runs: list[str], base: dict[str, np.ndarray], hrs: pd.DatetimeIndex, pos: np.ndarray, i0: int) -> tuple[dict, str]:
-    """Temperatur je Ensemble-Lauf und Gebiet auf dem Raster, dazu die Herkunft ("ICON-D2-EPS" oder "geschätzt").
-    runs: Namen wie in live.build ("EPS Kontrolle", "EPS 01", ...); Läufe ohne eigene Temperatur bekommen die gemeinsame, verschoben."""
+    """Temperatur je Ensemble-Lauf und Gebiet auf dem Raster, dazu die Herkunft ("ICON-D2-EPS" oder "gemeinsam").
+    runs: Namen wie in live.build ("EPS Kontrolle", "EPS 01", ...); Läufe ohne eigene Temperatur fehlen im Ergebnis (dann gilt die gemeinsame)."""
     eps, out = doc.get("eps") or {}, {}
     st = {}
     for sid, h in eps.items():
@@ -149,16 +150,15 @@ def _run_temps(doc: dict, runs: list[str], base: dict[str, np.ndarray], hrs: pd.
         except Exception:                                     # noqa: BLE001
             continue
     nan = np.full(len(hrs), np.nan)
-    shift = np.linspace(-SPREAD_K, SPREAD_K, len(runs)) if len(runs) > 1 else np.zeros(len(runs))
     source = "ICON-D2-EPS"
-    for name, d in zip(runs, shift):
+    for name in runs:
         hi, lo = st.get(SN.HI[0], {}).get(name, nan), st.get(SN.LO[0], {}).get(name, nan)
         own = {k: SN.area_value(SN.ELEV[k], hi, lo)[pos] for k in base}
         # brauchbar nur, wenn der Lauf mindestens den nächsten Tag abdeckt; danach füllt snow.Live mit der gemeinsamen Temperatur auf
         if all(np.isfinite(v[i0 + 1:i0 + 1 + 24 * 4]).all() for v in own.values()):
             out[name] = own
         else:
-            out[name], source = {k: v + d for k, v in base.items()}, "geschätzt"
+            source = "gemeinsam"
     return out, source
 
 
@@ -207,7 +207,7 @@ def prepare(raw: Path, grid: pd.DatetimeIndex, t0: pd.Timestamp, areas: list[str
     temp_run = {}
     if runs:
         temp_run, src = _run_temps(doc, runs, temp, hrs, pos, i0)
-        info["temperatur_laeufe"] = dict(quelle=src, laeufe=len(temp_run), streuung_k=SPREAD_K if src == "geschätzt" else None)
+        info["temperatur_laeufe"] = dict(quelle=src, laeufe=len(temp_run))
     return dict(temp=temp, target=target, floor=floor, info=info, temp_run=temp_run)
 
 
