@@ -37,6 +37,14 @@ def test_model() -> None:
     x2, _ = L.apply("P2", v)
     assert np.allclose(x2[:1000], a4[:1000]) and np.allclose(x2, snow.run(v, t4, dt_h=0.25)[0]), "andere Vorhersage, gleiche Vergangenheit"
     assert L.apply("XX", p4)[0] is not None and np.array_equal(L.apply("XX", p4)[0], p4), "Gebiet ohne Temperatur unverändert"
+    # eigene Temperatur je Lauf: gilt nur nach t0, Lücken füllt die gemeinsame
+    own = np.full(2400, 5.0)
+    own[2000:] = np.nan
+    M = snow.Live(999, 0.25, {"P2": t4}, {"P2": nan}, {"P2": nan}, {"P2": p4}, temp_run={"EPS 01": {"P2": own}})
+    mix = np.concatenate([t4[:1000], own[1000:2000], t4[2000:]])
+    y, _ = M.apply("P2", p4, "EPS 01")
+    assert np.allclose(y, snow.run(p4, mix, dt_h=0.25)[0]) and np.allclose(y[:1000], a4[:1000]), "Temperatur des Laufs nur nach t0"
+    assert np.allclose(M.apply("P2", p4)[0], a4) and np.allclose(M.apply("P2", p4, "ICON-D2")[0], a4), "ohne eigene Temperatur die gemeinsame"
     tg = np.full(8, np.nan)
     tg[2], tg[5] = 30.0, 0.0
     fl = np.full(8, np.nan)
@@ -72,6 +80,17 @@ def test_prepare() -> None:
         fl = pd.Series(P["floor"]["P2"], index=grid).dropna()
         assert fl.index.min() > pd.Timestamp("2027-01-03 07:00") and fl.index.max() <= t0 and abs(fl.iloc[0] - 60.0) < 1e-6, "ICON-Schneehöhe nur zwischen Messung und jetzt"
         assert P["info"]["schneehoehe_cm"] == dict(tag="2027-01-03", wert=20.0) and P["info"]["temperatur_gemessen"] == 2
+        # Temperatur je Lauf: aus dem Ensemble, sonst gestreut um die gemeinsame
+        names = ["EPS Kontrolle", "EPS 01", "EPS 02"]
+        i0 = int(grid.get_loc(t0))
+        Q = SL.prepare(raw, grid, t0, ["P2"], runs=names)
+        d = [Q["temp_run"][n]["P2"][i0 + 40] - Q["temp"]["P2"][i0 + 40] for n in names]
+        assert Q["info"]["temperatur_laeufe"]["quelle"] == "geschätzt" and np.allclose(d, [-SL.SPREAD_K, 0, SL.SPREAD_K]), "Ersatz: gestreute Temperatur"
+        eps = dict(time=icon(0, 0)["time"], temperature_2m=[0.0] * len(hrs_utc), temperature_2m_member01=[2.0] * len(hrs_utc), temperature_2m_member02=[-2.0] * len(hrs_utc))
+        (raw / "schnee.json").write_text(json.dumps(dict(doc, eps={"04508": eps, "01964": eps})))
+        Q = SL.prepare(raw, grid, t0, ["P2"], runs=names)
+        assert Q["info"]["temperatur_laeufe"]["quelle"] == "ICON-D2-EPS" and [Q["temp_run"][n]["P2"][i0 + 40] for n in names] == [0.0, 2.0, -2.0], "Temperatur je Lauf"
+        assert np.array_equal(Q["temp"]["P2"], P["temp"]["P2"], equal_nan=True), "gemeinsame Temperatur unverändert"
         (raw / "schnee.json").write_text("{}")
         assert SL.prepare(raw, grid, t0, ["P2"]) is None, "ohne Temperatur keine Schneedecke"
     print("Aufbereitung: ok")

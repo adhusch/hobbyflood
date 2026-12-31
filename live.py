@@ -474,6 +474,11 @@ def area_info() -> dict:
     return {k: dict(area_km2=area, centroid=ctr, weights=RN.idw_weights(xy, ctr)) for k, (area, ctr) in defs.items()}
 
 
+def eps_name(m: str) -> str:
+    """Spaltenname des Ensemble-Niederschlags -> Name des Laufs (wie schnee_live._run_temps)."""
+    return "EPS " + ("Kontrolle" if m == "precipitation" else m.replace("precipitation_member", ""))
+
+
 def hourly_to_grid(h: pd.Series, grid: pd.DatetimeIndex) -> np.ndarray:
     """Stundensumme (Stempel = Ende) -> Intensität mm/h auf dem 15-min-Raster (wie rain.areal_frame)."""
     return h.reindex(grid.ceil("1h")).to_numpy()
@@ -499,13 +504,14 @@ def soil_table() -> pd.DataFrame | None:
     return t[~t.index.duplicated(keep="last")].sort_index()
 
 
-def build_frames(p: dict[str, np.ndarray], Qn: dict[str, np.ndarray]) -> dict[str, dict]:
+def build_frames(p: dict[str, np.ndarray], Qn: dict[str, np.ndarray], run: str | None = None, snow: bool = True) -> dict[str, dict]:
     """p: Gebiet -> Intensität mm/h auf dem Raster (bis zum Ende der Vorhersage); Vorregenindizes fortlaufend (ab Rasterbeginn); Gebietsfeuchte aus
-    dem gemessenen Abfluss (Qn: Pegelname -> Reihe auf demselben Raster)."""
+    dem gemessenen Abfluss (Qn: Pegelname -> Reihe auf demselben Raster).
+    run: Ensemble-Lauf, dessen eigene Temperatur die Schneerechnung nimmt; snow=False rechnet ohne Schneedecke (Vergleichslinie)."""
     out = {}
     for k, v in p.items():
-        if SNOW is not None:                                      # Schneedecke: Zufluss zum Boden (Regen + Schmelze) statt Niederschlag
-            v = SNOW.apply(k, v)[0]
+        if SNOW is not None and snow:                             # Schneedecke: Zufluss zum Boden (Regen + Schmelze) statt Niederschlag
+            v = SNOW.apply(k, v, run)[0]
         out[k] = dict(p=v, api=RN.api_series(v, DT, RN.TAU_API_H), api_s=RN.api_series(v, DT, RN.TAU_API_S_H))
     sm = {k: v[:len(next(iter(p.values())))] for k, v in SM_LIVE.items()} if SM_LIVE else None   # alle Raster beginnen gleich (HISTORY_D)
     return C.add_wetness(out, Qn, sm=sm)
@@ -860,9 +866,10 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
     try:
         import schnee_live as SL
         import snow as SNM
-        sn_prep = SL.prepare(raw, grid_long, t0, list(C.RAINK))
+        sn_prep = SL.prepare(raw, grid_long, t0, list(C.RAINK), runs=[eps_name(m) for m in members])
         if sn_prep:
-            SNOW = SNM.Live(i0, DT, sn_prep["temp"], sn_prep["target"], sn_prep["floor"], p_obs)
+            SNOW = SNM.Live(i0, DT, sn_prep["temp"], sn_prep["target"], sn_prep["floor"], p_obs, temp_run=sn_prep["temp_run"])
+            print(f"   Temperatur je Lauf: {sn_prep['info']['temperatur_laeufe']['quelle']}")
     except Exception as e:                                         # noqa: BLE001  ohne Schneedecke weiterrechnen
         print("   Schneedecke entfällt:", repr(e)[:150])
         SNOW = None
@@ -874,7 +881,7 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
 
     runs = {"ICON-D2": {k: areal_fc(d2h, k) for k in C.RAINK}}
     for m in members:
-        runs["EPS " + ("Kontrolle" if m == "precipitation" else m.replace("precipitation_member", ""))] = {k: areal_fc({s: eps[s][m] for s in eps}, k) for k in C.RAINK}
+        runs[eps_name(m)] = {k: areal_fc({s: eps[s][m] for s in eps}, k) for k in C.RAINK}
     p_runs = {}
     for name, pr in runs.items():
         p_runs[name] = {k: np.where(fut, np.nan_to_num(pr[k]), np.nan_to_num(p_obs[k])) for k in C.RAINK}
@@ -924,7 +931,7 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
         st = int(UN.state_class(feats[target], target)[0])
         out = {}
         for name, pr in p_runs.items():
-            S = C.forecast(models, target, Qn, build_frames(pr, Qn), np.array([i0]), "kette_vorhersage")
+            S = C.forecast(models, target, Qn, build_frames(pr, Qn, run=name), np.array([i0]), "kette_vorhersage")
             out[name] = S[target][0]
         S0 = C.forecast(models, target, Qn, build_frames(p_none, Qn), np.array([i0]), "kette_regen")[target][0]
         A, H = C.A, C.H
@@ -1016,6 +1023,14 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
             ruc = dict(q=[round(float(x), 3) for x in cr], w=wq(cr), ende_h=ruc_end, modell=icon.get("ruc_modell"),
                        regen_mm=round(float(sum(w_ * p_ruc[x][i0 + 1:i0 + 1 + int(ruc_end * 4)].sum() for w_, x in zip(*cw)) * DT), 1),
                        regen_d2_mm=round(float(sum(w_ * p_runs["ICON-D2"][x][i0 + 1:i0 + 1 + int(ruc_end * 4)].sum() for w_, x in zip(*cw)) * DT), 1))
+        # Hauptlauf ohne Schneerechnung (aller Niederschlag als Regen, wie mit PRUEM_SCHNEE=0): nur zum Vergleich, nicht im Band und nicht in der
+        # Warnwahrscheinlichkeit; nur wenn es an diesem Pegel mindestens 1 cm ausmacht
+        ohne_schnee = None
+        if SNOW is not None:
+            so = C.forecast(models, target, Qn, build_frames(p_runs["ICON-D2"], Qn, snow=False), np.array([i0]), "kette_vorhersage")[target][0]
+            co = np.maximum((np.maximum(so[A + 1:], 0) + d) * np.exp(_interp(T_v[target]["q"][st * UN.NSUB + lev_of(so) + UN.NB * heavy_run["ICON-D2"]])[:, 5]) - d, 0)
+            if np.max(np.abs(np.asarray(wq(co)) - np.asarray(wq(corr["ICON-D2"])))) >= 1.0:
+                ohne_schnee = dict(q=[round(float(x), 3) for x in co], w=wq(co))
         # Nachbarschaft: je Richtung Höchststand (nach der Fehlerstatistik bereinigt), Regen und Wahrscheinlichkeit der Warnschwelle in 48 h
         nb_res = None
         if p_nb:
@@ -1041,7 +1056,7 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
                       eps=[[round(float(x), 1) for x in np.quantile([ms[nm][D] for nm in eps_names], [0.1, 0.5, 0.9])] for D in RTH.DURS_H],
                       nb=[round(max(RTH.max_sums(sum(w_ * pn[x] for w_, x in zip(*cw)), i0)[D] for pn in p_nb.values()), 1) for D in RTH.DURS_H] if p_nb else None)
         res[target] = dict(
-            nachbar=nb_res, regenschwellen=rs, ruc=ruc, kurz=kn, dn=dn, state=st, dry=not wet, mq=U["mq"][target], q0=q0, w0=float(RT.w_of_q(rcv, np.array([q0]))[0]), w1=float(RT.w_of_q(rcv, np.array([Qn[dn][i0 - 4]]))[0]),
+            nachbar=nb_res, regenschwellen=rs, ruc=ruc, ohne_schnee=ohne_schnee, kurz=kn, dn=dn, state=st, dry=not wet, mq=U["mq"][target], q0=q0, w0=float(RT.w_of_q(rcv, np.array([q0]))[0]), w1=float(RT.w_of_q(rcv, np.array([Qn[dn][i0 - 4]]))[0]),
             obs_q=[None if not np.isfinite(x) else round(float(x), 3) for x in obs_hist], obs_w=[None if not np.isfinite(x) else v for x, v in zip(obs_hist, wq(np.nan_to_num(obs_hist)))],
             band_q=[[round(float(x), 3) for x in band[:, j]] for j in range(band.shape[1])], band_w=[wq(band[:, j]) for j in range(band.shape[1])],
             band0_q=[[round(float(x), 3) for x in band0[:, j]] for j in range(band0.shape[1])], band0_w=[wq(band0[:, j]) for j in range(band0.shape[1])],
@@ -1072,6 +1087,11 @@ def build(raw: Path, out_html: Path, hold_file: Path | None = None) -> dict:
                 eff, swe = SNOW.apply(k, pr)
                 geb[k] = dict(swe=round(float(swe[i0]), 1), swe_max48=round(float(swe[h48].max()), 1), swe_48=round(float(swe[h48][-1]), 1),
                               regen48=round(float(pr[h48].sum() * DT), 1), zufluss48=round(float(np.nan_to_num(eff[h48]).sum() * DT), 1))
+            # Zufluss der nächsten 48 h je Lauf, Mittel der Teilgebiete: zeigt, wie einig sich die Läufe über Schnee oder Regen sind
+            zl = [float(np.mean([np.nan_to_num(SNOW.apply(k, np.nan_to_num(pr[k]), nm)[0][h48]).sum() * DT for k in geb])) for nm, pr in p_runs.items()]
+            sn_prep["info"]["zufluss48_laeufe"] = [round(min(zl), 1), round(max(zl), 1)]
+            sm_ = [float(np.mean([SNOW.apply(k, np.nan_to_num(pr[k]), nm)[1][h48].max() for k in geb])) for nm, pr in p_runs.items()]
+            sn_prep["info"]["schnee_laeufe"] = [sum(x >= 1.0 for x in sm_), len(sm_)]     # Läufe, in denen im Mittel mindestens 1 mm Wasser als Schnee liegt
             schnee = dict(**sn_prep["info"], gebiete=geb, mm_je_cm=SNM.RHO, gradtag=SNM.DDF)
             print("   Schneedecke (mm Wasser, jetzt / höchstens in 48 h): " + ", ".join(f"{k} {v['swe']:g}/{v['swe_max48']:g}" for k, v in geb.items()))
         except Exception as e:                                     # noqa: BLE001
