@@ -8,21 +8,21 @@
 :root{
   color-scheme:light;
   --page:#f9f9f7;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--grid:#e1e0d9;--axis:#c3c2b7;--border:rgba(11,11,11,.10);--wash:rgba(11,11,11,.05);
-  --c-obs:#0b0b0b;--c-full:#2a78d6;--c-run:#184f95;--c-none:#898781;--c-scn:#b4530a;--c-ruc:#0f8a72;--c-hvz:#c2358a;--c-rain:#2a78d6;--c-rainfc:#9ec5f4;--c-ok:#1baf7a;
+  --c-obs:#0b0b0b;--c-full:#2a78d6;--c-run:#184f95;--c-none:#898781;--c-scn:#b4530a;--c-ruc:#0f8a72;--c-osn:#7a5cc4;--c-hvz:#c2358a;--c-rain:#2a78d6;--c-rainfc:#9ec5f4;--c-ok:#1baf7a;
   --th0:#52514e;--th1:#a68a00;--th2:#d26a0c;--th3:#c81e28;--th4:#8a2d87;--th5:#5b1a59;
 }
 @media (prefers-color-scheme: dark){
   :root:where(:not([data-theme="light"])){
     color-scheme:dark;
     --page:#0d0d0d;--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#898781;--grid:#2c2c2a;--axis:#383835;--border:rgba(255,255,255,.10);--wash:rgba(255,255,255,.06);
-    --c-obs:#f0efec;--c-full:#3987e5;--c-run:#9ec5f4;--c-none:#898781;--c-scn:#f0a04b;--c-ruc:#46c7ac;--c-hvz:#e0679f;--c-rain:#3987e5;--c-rainfc:#1c5cab;--c-ok:#199e70;
+    --c-obs:#f0efec;--c-full:#3987e5;--c-run:#9ec5f4;--c-none:#898781;--c-scn:#f0a04b;--c-ruc:#46c7ac;--c-osn:#b39ae8;--c-hvz:#e0679f;--c-rain:#3987e5;--c-rainfc:#1c5cab;--c-ok:#199e70;
     --th0:#c3c2b7;--th1:#e3c33a;--th2:#f0913f;--th3:#f0565e;--th4:#c77cc4;--th5:#a65ca3;
   }
 }
 :root[data-theme="dark"]{
   color-scheme:dark;
   --page:#0d0d0d;--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#898781;--grid:#2c2c2a;--axis:#383835;--border:rgba(255,255,255,.10);--wash:rgba(255,255,255,.06);
-  --c-obs:#f0efec;--c-full:#3987e5;--c-run:#9ec5f4;--c-none:#898781;--c-scn:#f0a04b;--c-ruc:#46c7ac;--c-hvz:#e0679f;--c-rain:#3987e5;--c-rainfc:#1c5cab;--c-ok:#199e70;
+  --c-obs:#f0efec;--c-full:#3987e5;--c-run:#9ec5f4;--c-none:#898781;--c-scn:#f0a04b;--c-ruc:#46c7ac;--c-osn:#b39ae8;--c-hvz:#e0679f;--c-rain:#3987e5;--c-rainfc:#1c5cab;--c-ok:#199e70;
   --th0:#c3c2b7;--th1:#e3c33a;--th2:#f0913f;--th3:#f0565e;--th4:#c77cc4;--th5:#a65ca3;
 }
 *{box-sizing:border-box}
@@ -134,7 +134,8 @@ svg text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
   <div class="tools"><span class="seg" id="seg-unit" role="radiogroup" aria-label="Einheit"></span>
     <label class="chk"><input type="checkbox" id="opt-runs"> einzelne Läufe</label>
     <label class="chk"><input type="checkbox" id="opt-none"> ohne Regenvorhersage</label>
-    <label class="chk" id="opt-hvz-l"><input type="checkbox" id="opt-hvz" checked> Vorhersage der HVZ</label></div>
+    <label class="chk" id="opt-hvz-l"><input type="checkbox" id="opt-hvz" checked> Vorhersage der HVZ</label>
+    <label class="chk" id="opt-osn-l"><input type="checkbox" id="opt-osn" checked> ohne Schneerechnung</label></div>
   <div class="legs" id="leg"></div>
   <div class="chart" id="ch"></div>
   <details class="more" id="dt-scn"><summary>Szenario: Was passiert bei einer bestimmten Regenmenge?</summary>
@@ -242,7 +243,7 @@ const RIVER = { P2: "Prüm, Oberlauf", EC: "Prüm", WI: "Prüm, unter dem Stause
 const TH_COL = { MH: "var(--th0)", HW2: "var(--th1)", HW10: "var(--th2)", HW20: "var(--th3)", HW50: "var(--th4)", HW100: "var(--th5)" };
 const LO = 1, Q20 = 2, MED = 5, Q80 = 8, HI = 9;
 const T0 = parse(D.meta.t0), H = 192;
-const state = { k: "PZ", unit: "cm", runs: false, none: false, hvz: true };
+const state = { k: "PZ", unit: "cm", runs: false, none: false, hvz: true, osn: true };
 try { const s = JSON.parse(localStorage.getItem("pruem-live") || "{}"); Object.assign(state, s); } catch (e) {}
 const save = () => { try { localStorage.setItem("pruem-live", JSON.stringify({ ...state, scn: undefined })); } catch (e) {} };
 const STATE = ["ruhig", "Anstieg", "Welle von oben unterwegs", "fallend"];
@@ -321,9 +322,10 @@ function detail() {
   $("#lage").innerHTML = t1 + t2 + t3;
   // Ganglinie
   segRadio("#seg-unit", "unit", [["cm", "cm"], ["q", "m³/s"]], state.unit, v => { state.unit = v; save(); detail(); });
-  $("#opt-runs").checked = state.runs; $("#opt-none").checked = state.none; $("#opt-hvz").checked = state.hvz;
+  $("#opt-runs").checked = state.runs; $("#opt-none").checked = state.none; $("#opt-hvz").checked = state.hvz; $("#opt-osn").checked = state.osn;
   $("#opt-hvz-l").style.display = r.hvz ? "" : "none";
-  ["runs", "none", "hvz"].forEach(o => $("#opt-" + o).onchange = e => { state[o] = e.target.checked; save(); detail(); });
+  $("#opt-osn-l").style.display = r.ohne_schnee ? "" : "none";
+  ["runs", "none", "hvz", "osn"].forEach(o => $("#opt-" + o).onchange = e => { state[o] = e.target.checked; save(); detail(); });
   const xa = -72, xb = 48;
   const obs = (cm ? r.obs_w : r.obs_q).map((v, j) => [(j - (r.obs_q.length - 1)) / 4, v]).filter(p => p[1] != null);
   const B = cm ? r.band_w : r.band_q, b0 = cm ? r.band0_w : r.band0_q, y0 = cm ? r.w0 : r.q0;
@@ -339,13 +341,15 @@ function detail() {
   lines.push({ pts: ser(MED), col: "var(--c-full)" });
   const ruc = r.ruc && state.ruc !== false ? r.ruc : null;
   if (ruc) lines.push({ pts: [[0, y0], ...(cm ? ruc.w : ruc.q).map((x, l) => [(l + 1) / 4, x])], col: "var(--c-ruc)", dash: true });
+  const osn = r.ohne_schnee && state.osn ? r.ohne_schnee : null;            // Hauptlauf, aller Niederschlag als Regen: nur zum Vergleich
+  if (osn) lines.push({ pts: [[0, y0], ...(cm ? osn.w : osn.q).map((x, l) => [(l + 1) / 4, x])], col: "var(--c-osn)", dash: true });
   const scn = state.scn && state.scn.k === k ? state.scn : null;
   if (scn) lines.push({ pts: [[0, y0], ...(cm ? scn.w : scn.q).map((x, l) => [(l + 1) / 4, x])], col: "var(--c-scn)" });
   lines.push({ pts: obs, col: "var(--c-obs)" });
   const ths = r.thresholds.map(t => ({ ...t, y: cm ? t.w : t.q }));
   // Spannweite des Ensembles: höchster und niedrigster Lauf je Zeitpunkt (jeder Lauf für sich nach der Fehlerstatistik bereinigt)
   const runsAll = Object.values(cm ? r.runs_w : r.runs_q), envHi = runsAll[0].map((_, l) => Math.max(...runsAll.map(v => v[l]))), envLo = runsAll[0].map((_, l) => Math.min(...runsAll.map(v => v[l])));
-  const vals = [...obs.map(p => p[1]), ...ser(MED).map(p => p[1]), ...ser(HI).map(p => p[1]), ...envHi, ...(scn ? (cm ? scn.w : scn.q) : [])];
+  const vals = [...obs.map(p => p[1]), ...ser(MED).map(p => p[1]), ...ser(HI).map(p => p[1]), ...envHi, ...(osn ? (cm ? osn.w : osn.q) : []), ...(scn ? (cm ? scn.w : scn.q) : [])];
   let ymax = Math.max(...vals), ymin = Math.min(...obs.map(p => p[1]), ...ser(LO).map(p => p[1]));
   const nx = ths.find(t => t.y > ymax); if (nx && nx.y < ymax * 1.35) ymax = nx.y;
   const yt = niceTicks(cm ? Math.max(0, ymin - 0.1 * (ymax - ymin + 10)) : 0, ymax * 1.05, 4), Y0 = yt[0], Y1 = yt[yt.length - 1];
@@ -362,10 +366,12 @@ function detail() {
       else if (l <= H) { rows.push({ col: "var(--c-full)", name: "Median", val: fmt(cv(r.band_q[MED][l - 1])) }, { col: "var(--c-full)", name: "80 % der Fälle", val: `${cm ? nf(Math.round(cv(r.band_q[LO][l - 1])), 0) : qf(r.band_q[LO][l - 1])} bis ${fmt(cv(r.band_q[HI][l - 1]))}` }, { col: "var(--c-full)", name: "Ensemble", val: `${cm ? nf(Math.round(envLo[l - 1]), 0) : qf(envLo[l - 1])} bis ${fmt(envHi[l - 1])}` }, { col: "var(--c-run)", name: "ICON-D2-Hauptlauf", val: fmt(cv(r.runs_q["ICON-D2"][l - 1])) });
         if (state.none) rows.push({ col: "var(--c-none)", name: "ohne Regenvorhersage", val: fmt(cv(r.band0_q[MED][l - 1])) });
         if (ruc && ruc.q[l - 1] != null) rows.push({ col: "var(--c-ruc)", name: "mit ICON-RUC", val: fmt(cv(ruc.q[l - 1])) });
+        if (osn) rows.push({ col: "var(--c-osn)", name: "ohne Schneerechnung", val: fmt(cv(osn.q[l - 1])) });
         if (scn) rows.push({ col: "var(--c-scn)", name: "Szenario", val: fmt(cv(scn.q[l - 1])) }); }
       return { t: fdt(T0 + l * 900000) + (l > 0 ? ` · in ${nf(l / 4, 2)} h` : ""), x: l / 4, rows }; } }, 290);
   $("#leg").innerHTML = `<span><i style="--col:var(--c-obs)"></i>gemessen</span><span><i style="--col:var(--c-full)"></i>Vorhersage (Median)</span><span><i class="area" style="--col:var(--c-full)"></i>60 % / 80 % der Fälle</span><span><i class="area" style="--col:var(--c-full);opacity:.45"></i>Spannweite des Ensembles (${runsAll.length} Läufe)</span><span><i class="dash thin" style="--col:var(--c-run)"></i>ICON-D2-Hauptlauf (nach Fehlerstatistik bereinigt)</span>` +
     (ruc ? `<span><i class="dash" style="--col:var(--c-ruc)"></i>mit ICON-RUC, reicht ${nf(ruc.ende_h, 0)} h weit (Regen bis dahin ${nf(ruc.regen_mm, 1)} mm, ICON-D2 ${nf(ruc.regen_d2_mm, 1)} mm; ungeprüft, nicht im Band)</span>` : "") +
+    (osn ? `<span><i class="dash" style="--col:var(--c-osn)"></i>ICON-D2-Hauptlauf ohne Schneerechnung (aller Niederschlag als Regen; nicht im Band)</span>` : "") +
     (scn ? `<span><i style="--col:var(--c-scn)"></i>Szenario (${nf(scn.mm, 0)} mm)</span>` : "") +
     (state.runs ? `<span><i class="thin" style="--col:var(--c-run)"></i>Ensemble-Läufe</span>` : "") + (state.none ? `<span><i class="dash" style="--col:var(--c-none)"></i>ohne Regenvorhersage (wie bisher)</span>` : "") +
     (hvzOn && cm ? `<span><i class="dash" style="--col:var(--c-hvz)"></i>Vorhersage der HVZ (Median, 10–90 %), Stand ${fdt(parse(r.hvz.time))}</span>` : "");
@@ -508,7 +514,8 @@ function schneeText() {
   if (!S || !S.gebiete) { el.hidden = true; return; }
   const g = Object.values(S.gebiete), mx = k => Math.max(...g.map(x => x[k])), mn = k => Math.min(...g.map(x => x[k]));
   const avg = k => g.reduce((a, x) => a + x[k], 0) / g.length;
-  if (mx("swe") < 1 && mx("swe_max48") < 1) { el.hidden = true; return; }
+  const sl = S.schnee_laeufe;
+  if (mx("swe") < 1 && mx("swe_max48") < 1 && !(sl && sl[0])) { el.hidden = true; return; }
   const rng = (a, b) => nf(a, 0) === nf(b, 0) ? nf(a, 0) : `${nf(a, 0)}–${nf(b, 0)}`;
   const reg = avg("regen48"), zu = avg("zufluss48");
   let t = `<b>Schneedecke:</b> jetzt ${rng(mn("swe"), mx("swe"))} mm Wasser je nach Teilgebiet`;
@@ -516,6 +523,9 @@ function schneeText() {
   t += `. Nächste 48 h (ICON-D2): ${nf(reg, 0)} mm Niederschlag`;
   t += zu < reg - 1 ? `, davon erreichen ${nf(zu, 0)} mm den Boden, der Rest bleibt als Schnee liegen`
      : zu > reg + 1 ? `, dazu ${nf(zu - reg, 0)} mm aus der Schneeschmelze: ${nf(zu, 0)} mm erreichen den Boden` : `, kein Schneefall und keine Schmelze erwartet`;
+  const zl = S.zufluss48_laeufe, tl = S.temperatur_laeufe;
+  if (sl) t += `. Schnee liegt in ${sl[0]} von ${sl[1]} Läufen`;
+  if (zl) t += `. Je nach Lauf erreichen ${rng(zl[0], zl[1])} mm den Boden` + (tl && tl.quelle === "geschätzt" ? ` (Temperatur der Läufe geschätzt gestreut, ±${nf(tl.streuung_k, 0)} °C: Ensemble-Temperatur fehlt)` : "");
   t += `. Die Schneerechnung ist neu und noch nicht an Hochwassern im Betrieb geprüft.`;
   el.innerHTML = t; el.hidden = false;
 }

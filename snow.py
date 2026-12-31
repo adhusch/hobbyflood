@@ -135,7 +135,9 @@ class Live:
     jede Regenvorhersage setzt ab t0 mit dem Speicher von t0 fort."""
 
     def __init__(self, i0: int, dt_h: float, temp: dict[str, np.ndarray], target: dict[str, np.ndarray], floor: dict[str, np.ndarray],
-                 p_obs: dict[str, np.ndarray]) -> None:
+                 p_obs: dict[str, np.ndarray], temp_run: dict[str, dict[str, np.ndarray]] | None = None) -> None:
+        """temp_run: Name des Laufs -> Gebiet -> Temperatur, gilt nur nach t0 (die Vergangenheit ist für alle Läufe gleich)."""
+        self.temp_run = temp_run or {}
         self.i0, self.dt, self.temp, self.target, self.floor = i0, dt_h, temp, target, floor
         self.past, self.swe_past, self.p_obs = {}, {}, {}
         self._cache: dict = {}
@@ -146,23 +148,33 @@ class Live:
             self.p_obs[k] = np.nan_to_num(np.asarray(p[:n], float))
             self.past[k], self.swe_past[k] = run(self.p_obs[k], temp[k][:n], target=target[k][:n], floor=floor[k][:n], dt_h=dt_h)
 
-    def apply(self, k: str, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Regen (mm/h) eines Laufs für Gebiet k -> (Zufluss, Wasseräquivalent). Ohne Temperatur für k unverändert."""
+    def _temp(self, k: str, run_name: str | None) -> np.ndarray:
+        """Temperatur für Gebiet k: bis t0 die gemeinsame Reihe, danach die des Laufs, soweit er eine hat."""
+        own = self.temp_run.get(run_name, {}).get(k) if run_name is not None else None
+        if own is None:
+            return self.temp[k]
+        t, n = self.temp[k].copy(), self.i0 + 1
+        t[n:] = np.where(np.isfinite(own[n:]), own[n:], t[n:])
+        return t
+
+    def apply(self, k: str, v: np.ndarray, run_name: str | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Regen (mm/h) eines Laufs für Gebiet k -> (Zufluss, Wasseräquivalent). Ohne Temperatur für k unverändert.
+        run_name: Lauf, dessen eigene Temperatur ab t0 gilt (temp_run); ohne Angabe oder ohne eigene Temperatur die gemeinsame."""
         v = np.asarray(v, float)
         if k not in self.past:
             return v, np.zeros(len(v))
-        key = (k, len(v), hash(v.tobytes()))                      # dieselbe Regenreihe kommt je Lauf vielfach (je Zielpegel)
+        run_name = run_name if run_name in self.temp_run else None
+        key = (k, run_name, len(v), hash(v.tobytes()))                      # dieselbe Regenreihe kommt je Lauf vielfach (je Zielpegel)
         hit = self._cache.get(key)
         if hit is not None:
             return hit
-        res = self._apply(k, v)
+        res = self._apply(k, v, self._temp(k, run_name))
         if len(self._cache) < 4000:
             self._cache[key] = res
         return res
 
-    def _apply(self, k: str, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _apply(self, k: str, v: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         n = self.i0 + 1
-        t = self.temp[k]
         if len(v) > len(t):
             t = np.concatenate([t, np.full(len(v) - len(t), np.nan)])
         if len(v) >= n and np.array_equal(np.nan_to_num(v[:n]), self.p_obs[k]):
