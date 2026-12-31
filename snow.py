@@ -148,6 +148,15 @@ class Live:
             self.p_obs[k] = np.nan_to_num(np.asarray(p[:n], float))
             self.past[k], self.swe_past[k] = run(self.p_obs[k], temp[k][:n], target=target[k][:n], floor=floor[k][:n], dt_h=dt_h)
 
+    def shifted(self, run_name: str, d: float) -> dict[str, np.ndarray]:
+        """Temperatur eines Laufs je Gebiet, nach t0 um d Grad verschoben (Variante der Schneerechnung, für temp_run)."""
+        out = {}
+        for k in self.past:
+            t = self._temp(k, run_name).copy()
+            t[self.i0 + 1:] += d
+            out[k] = t
+        return out
+
     def _temp(self, k: str, run_name: str | None) -> np.ndarray:
         """Temperatur für Gebiet k: bis t0 die gemeinsame Reihe, danach die des Laufs, soweit er eine hat."""
         own = self.temp_run.get(run_name, {}).get(k) if run_name is not None else None

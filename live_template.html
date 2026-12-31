@@ -348,7 +348,9 @@ function detail() {
   lines.push({ pts: obs, col: "var(--c-obs)" });
   const ths = r.thresholds.map(t => ({ ...t, y: cm ? t.w : t.q }));
   // Spannweite des Ensembles: höchster und niedrigster Lauf je Zeitpunkt (jeder Lauf für sich nach der Fehlerstatistik bereinigt)
-  const runsAll = Object.values(cm ? r.runs_w : r.runs_q), envHi = runsAll[0].map((_, l) => Math.max(...runsAll.map(v => v[l]))), envLo = runsAll[0].map((_, l) => Math.min(...runsAll.map(v => v[l])));
+  // mit Temperaturvarianten (Schneefallgrenze unsicher) die Spannweite über alle Rechnungen aus r.huelle
+  const runsAll = Object.values(cm ? r.runs_w : r.runs_q), hu = r.huelle ? (cm ? r.huelle.w : r.huelle.q) : null;
+  const envHi = hu ? hu[1] : runsAll[0].map((_, l) => Math.max(...runsAll.map(v => v[l]))), envLo = hu ? hu[0] : runsAll[0].map((_, l) => Math.min(...runsAll.map(v => v[l])));
   const vals = [...obs.map(p => p[1]), ...ser(MED).map(p => p[1]), ...ser(HI).map(p => p[1]), ...envHi, ...(osn ? (cm ? osn.w : osn.q) : []), ...(scn ? (cm ? scn.w : scn.q) : [])];
   let ymax = Math.max(...vals), ymin = Math.min(...obs.map(p => p[1]), ...ser(LO).map(p => p[1]));
   const nx = ths.find(t => t.y > ymax); if (nx && nx.y < ymax * 1.35) ymax = nx.y;
@@ -369,7 +371,7 @@ function detail() {
         if (osn) rows.push({ col: "var(--c-osn)", name: "ohne Schneerechnung", val: fmt(cv(osn.q[l - 1])) });
         if (scn) rows.push({ col: "var(--c-scn)", name: "Szenario", val: fmt(cv(scn.q[l - 1])) }); }
       return { t: fdt(T0 + l * 900000) + (l > 0 ? ` · in ${nf(l / 4, 2)} h` : ""), x: l / 4, rows }; } }, 290);
-  $("#leg").innerHTML = `<span><i style="--col:var(--c-obs)"></i>gemessen</span><span><i style="--col:var(--c-full)"></i>Vorhersage (Median)</span><span><i class="area" style="--col:var(--c-full)"></i>60 % / 80 % der Fälle</span><span><i class="area" style="--col:var(--c-full);opacity:.45"></i>Spannweite des Ensembles (${runsAll.length} Läufe)</span><span><i class="dash thin" style="--col:var(--c-run)"></i>ICON-D2-Hauptlauf (nach Fehlerstatistik bereinigt)</span>` +
+  $("#leg").innerHTML = `<span><i style="--col:var(--c-obs)"></i>gemessen</span><span><i style="--col:var(--c-full)"></i>Vorhersage (Median)</span><span><i class="area" style="--col:var(--c-full)"></i>60 % / 80 % der Fälle</span><span><i class="area" style="--col:var(--c-full);opacity:.45"></i>Spannweite des Ensembles (${runsAll.length} Läufe${hu ? ` × ${D.meta.schnee.varianten_k.length} Temperaturvarianten` : ""})</span><span><i class="dash thin" style="--col:var(--c-run)"></i>ICON-D2-Hauptlauf (nach Fehlerstatistik bereinigt)</span>` +
     (ruc ? `<span><i class="dash" style="--col:var(--c-ruc)"></i>mit ICON-RUC, reicht ${nf(ruc.ende_h, 0)} h weit (Regen bis dahin ${nf(ruc.regen_mm, 1)} mm, ICON-D2 ${nf(ruc.regen_d2_mm, 1)} mm; ungeprüft, nicht im Band)</span>` : "") +
     (osn ? `<span><i class="dash" style="--col:var(--c-osn)"></i>ICON-D2-Hauptlauf ohne Schneerechnung (aller Niederschlag als Regen; nicht im Band)</span>` : "") +
     (scn ? `<span><i style="--col:var(--c-scn)"></i>Szenario (${nf(scn.mm, 0)} mm)</span>` : "") +
@@ -397,7 +399,7 @@ function detail() {
   const rows = r.thresholds.filter(t => !t.info).map(row).join("") + `<tr class="grp"><td colspan="8">Zur Einordnung, keine Warnung</td></tr>` + r.thresholds.filter(t => t.info).map(row).join("");
   $("#warn").innerHTML = `<table><thead><tr><th>Schwelle</th><th>cm</th><th>in 6 h</th><th>12 h</th><th>24 h</th><th>48 h</th><th title="Vorwarnung: ab wann die Wahrscheinlichkeit mindestens 10 % ist">ab 10 %</th><th title="Warnung: ab wann die Wahrscheinlichkeit mindestens 50 % ist">ab 50 %</th></tr></thead><tbody>${rows}</tbody></table>`;
   warnCheck();
-  $("#note-w").innerHTML = `Gewarnt wird erst ab <b>${r.warn.name}</b> (10-jährlicher Wasserstand, ab dem erste Schäden zu erwarten sind; an allen Pegeln gleich): <b>Vorwarnung</b>, wenn die Wahrscheinlichkeit, ${r.warn.name} binnen 48 h zu erreichen, mindestens 10 % ist, <b>Warnung</b> ab 50 %. Meldehöhe und HW 2 stehen nur zur Einordnung da. Wahrscheinlichkeit = Mittel über ${D.meta.members} Läufe (ICON-D2 und ICON-D2-EPS), je Lauf mit dem Restfehler des Abflussmodells bei bekanntem Regen; unter 5 % und über 95 % nicht feiner. Schwellen der Hochwasservorhersagezentrale Rheinland-Pfalz (HWx = x-jährlicher Wasserstand).` + (state.none ? " Klein darunter: dieselbe Rechnung ohne Regenvorhersage." : "");
+  $("#note-w").innerHTML = `Gewarnt wird erst ab <b>${r.warn.name}</b> (10-jährlicher Wasserstand, ab dem erste Schäden zu erwarten sind; an allen Pegeln gleich): <b>Vorwarnung</b>, wenn die Wahrscheinlichkeit, ${r.warn.name} binnen 48 h zu erreichen, mindestens 10 % ist, <b>Warnung</b> ab 50 %. Meldehöhe und HW 2 stehen nur zur Einordnung da. Wahrscheinlichkeit = Mittel über ${D.meta.members} Läufe (ICON-D2 und ICON-D2-EPS)${r.huelle ? `, jeder in ${D.meta.schnee.varianten_k.length} Temperaturvarianten` : ""}, je Lauf mit dem Restfehler des Abflussmodells bei bekanntem Regen; unter 5 % und über 95 % nicht feiner. Schwellen der Hochwasservorhersagezentrale Rheinland-Pfalz (HWx = x-jährlicher Wasserstand).` + (state.none ? " Klein darunter: dieselbe Rechnung ohne Regenvorhersage." : "");
 }
 /* Zelle der Rückrechnung: Vorwarnung (10 %) und Warnung (50 %), je ununterbrochen bis zum Überschreiten (v) oder angekündigt und vorher wieder zurückgenommen (e bis l) */
 const hrs = v => v >= 48 ? "≥ 48 h" : v < 1 ? Math.round(v * 60) + " min" : nf(Math.floor(v * 2) / 2, Math.floor(v * 2) % 2 ? 1 : 0) + " h";   // auf halbe Stunden abgerundet
@@ -524,8 +526,8 @@ function schneeText() {
   t += zu < reg - 1 ? `, davon erreichen ${nf(zu, 0)} mm den Boden, der Rest bleibt als Schnee liegen`
      : zu > reg + 1 ? `, dazu ${nf(zu - reg, 0)} mm aus der Schneeschmelze: ${nf(zu, 0)} mm erreichen den Boden` : `, kein Schneefall und keine Schmelze erwartet`;
   const zl = S.zufluss48_laeufe, tl = S.temperatur_laeufe;
-  if (sl) t += `. Schnee liegt in ${sl[0]} von ${sl[1]} Läufen`;
-  if (zl) t += `. Je nach Lauf erreichen ${rng(zl[0], zl[1])} mm den Boden` + (tl && tl.quelle === "geschätzt" ? ` (Temperatur der Läufe geschätzt gestreut, ±${nf(tl.streuung_k, 0)} °C: Ensemble-Temperatur fehlt)` : "");
+  if (sl) t += `. Schnee liegt in ${sl[0]} von ${sl[1]} Rechnungen` + (S.varianten_k ? ` (jeder Lauf in ${S.varianten_k.length} Temperaturvarianten bis ±${nf(Math.max(...S.varianten_k), 1)} °C, geschätzte Unsicherheit der Schneerechnung)` : "");
+  if (zl) t += `. Je nach Rechnung erreichen ${rng(zl[0], zl[1])} mm den Boden` + (tl && tl.quelle === "gemeinsam" ? ` (Ensemble-Temperatur fehlt, Läufe mit gemeinsamer Temperatur)` : "");
   t += `. Die Schneerechnung ist neu und noch nicht an Hochwassern im Betrieb geprüft.`;
   el.innerHTML = t; el.hidden = false;
 }

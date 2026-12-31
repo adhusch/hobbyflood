@@ -44,7 +44,7 @@ def digest(D: dict) -> dict:
             continue
         hv = r.get("hvz") or {}
         out["res"][k] = dict(dn=r["dn"], obs_w=r["obs_w"], w0=r["w0"], med=r["band_w"][MED], lo=r["band_w"][LO], hi=r["band_w"][HI],
-                             d2=r["runs_w"].get("ICON-D2"), env=[max(v[l] for v in r["runs_w"].values()) for l in range(len(r["band_w"][MED]))],
+                             d2=r["runs_w"].get("ICON-D2"), env=r["huelle"]["w"][1] if r.get("huelle") else [max(v[l] for v in r["runs_w"].values()) for l in range(len(r["band_w"][MED]))],
                              ruc=(r.get("ruc") or {}).get("w"), hvz=hv.get("p50") or [], hvz_t=hv.get("time"),
                              p48=r["warn"].get("p48"), status=r["warn"].get("status"), max48=r["max48"]["w"],
                              nb=[v["w_max"] for v in (r.get("nachbar") or {}).get("laeufe", [])], rs=r.get("regenschwellen"),
