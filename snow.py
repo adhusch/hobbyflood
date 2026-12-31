@@ -182,6 +182,15 @@ class Live:
             self._cache[key] = res
         return res
 
+    def inflow(self, k: str, v: np.ndarray, run_name: str | None = None, d: float = 0.0) -> np.ndarray:
+        """Zufluss wie apply, Temperatur nach t0 um d Grad verschoben, ohne Zwischenspeicher (viele lange Läufe im Ausblick)."""
+        v = np.asarray(v, float)
+        if k not in self.past:
+            return v
+        t = self._temp(k, run_name if run_name in self.temp_run else None).copy()
+        t[self.i0 + 1:] += d
+        return self._apply(k, v, t)[0]
+
     def _apply(self, k: str, v: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         n = self.i0 + 1
         if len(v) > len(t):

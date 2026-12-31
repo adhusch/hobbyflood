@@ -52,6 +52,8 @@ def test_model() -> None:
         M.temp_run["v"] = {"P2": sh}
         M._cache.clear()
         assert np.allclose(M.apply("P2", p4, "v")[0], snow.run(p4, sh, dt_h=0.25)[0]), "Variante rechnet mit verschobener Temperatur"
+    assert np.allclose(M.inflow("P2", p4, "EPS 01", 1.5), snow.run(p4, M.shifted("EPS 01", 1.5)["P2"], dt_h=0.25)[0]), "inflow wie apply mit Verschiebung"
+    assert np.allclose(M.inflow("P2", p4), a4) and np.array_equal(M.inflow("XX", p4), p4), "inflow ohne Lauf und ohne Temperatur"
     tg = np.full(8, np.nan)
     tg[2], tg[5] = 30.0, 0.0
     fl = np.full(8, np.nan)
@@ -98,6 +100,12 @@ def test_prepare() -> None:
         Q = SL.prepare(raw, grid, t0, ["P2"], runs=names)
         assert Q["info"]["temperatur_laeufe"]["quelle"] == "ICON-D2-EPS" and [Q["temp_run"][n]["P2"][i0 + 40] for n in names] == [0.0, 2.0, -2.0], "Temperatur je Lauf"
         assert np.array_equal(Q["temp"]["P2"], P["temp"]["P2"], equal_nan=True), "gemeinsame Temperatur unverändert"
+        # 7-Tage-Läufe: nur aus demselben Ensemble wie der Niederschlag, getrennt von den Läufen "EPS ..."
+        (raw / "schnee.json").write_text(json.dumps(dict(doc, eps={}, eps7=dict(modell="m7", stationen={"04508": eps, "01964": eps}))))
+        n7 = ["EPS7 Kontrolle", "EPS7 01"]
+        Q = SL.prepare(raw, grid, t0, ["P2"], runs=names, runs7=n7, model7="m7")
+        assert sorted(Q["temp_run"]) == sorted(n7) and Q["temp_run"]["EPS7 01"]["P2"][i0 + 40] == 2.0, "Temperatur der 7-Tage-Läufe"
+        assert SL.prepare(raw, grid, t0, ["P2"], runs=names, runs7=n7, model7="anderes")["temp_run"] == {}, "anderes Ensemble: gemeinsame Temperatur"
         (raw / "schnee.json").write_text("{}")
         assert SL.prepare(raw, grid, t0, ["P2"]) is None, "ohne Temperatur keine Schneedecke"
     print("Aufbereitung: ok")
